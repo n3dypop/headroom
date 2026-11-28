@@ -9,10 +9,13 @@ use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+    SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 /** The argument the Run key gives */
 pub const FLAG: &str = "--keep-running";
+/** Set for the app the watcher starts */
+pub const KEPT: &str = "HEADROOM_DESKTOP_KEPT";
 
 /** Waits before the next start: after the 1st, 2nd, 3rd... abnormal end in a row */
 const WAITS: [u64; 4] = [5, 15, 60, 300];
@@ -71,6 +74,24 @@ pub fn quit() {
     }
 }
 
+/** Whether a Quit was asked for since the watcher started (false when there is no watcher). The app the watcher starts asks
+ * this once it holds the one-per-sign-in lock: a copy started by hand quits before releasing that lock, so a Quit made just
+ * as the watcher started this one is seen here */
+pub fn quit_asked() -> bool {
+    unsafe {
+        let Ok(event) = OpenEventW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            w!("Local\\HeadroomDesktopQuit"),
+        ) else {
+            return false;
+        };
+        let set = WaitForSingleObject(event, 0) == WAIT_OBJECT_0;
+        let _ = CloseHandle(event);
+        set
+    }
+}
+
 /** Starts the app and keeps it running, as above */
 pub fn run() {
     let Ok(exe) = std::env::current_exe() else {
@@ -92,7 +113,11 @@ pub fn run() {
         let mut watch = Watch::default();
         loop {
             let started = Instant::now();
-            let ended = std::process::Command::new(&exe).status();
+            // A Quit just before (from a copy started by hand): not started again
+            if quitted(0) {
+                return;
+            }
+            let ended = std::process::Command::new(&exe).env(KEPT, "1").status();
             // Not started at all: nothing to keep running
             let Ok(status) = ended else { return };
             match watch.after(status.success(), started.elapsed(), Instant::now()) {

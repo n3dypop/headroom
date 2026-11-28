@@ -483,6 +483,10 @@ fn main() -> windows::core::Result<()> {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(());
         }
+        // Started by the watcher just as a copy started by hand was quit: that Quit stands
+        if std::env::var_os(keep::KEPT).is_some() && keep::quit_asked() {
+            return Ok(());
+        }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let icc = INITCOMMONCONTROLSEX {

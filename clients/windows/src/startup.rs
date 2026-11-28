@@ -8,6 +8,9 @@ use windows::Win32::System::Registry::*;
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("Headroom");
 
+/** Windows reads a Run value up to this many characters */
+const MAX_RUN: usize = 260;
+
 /** The command the Run key gets: this program, quoted, kept running */
 fn command() -> Option<String> {
     Some(format!("{} {}", earlier_command()?, crate::keep::FLAG))
@@ -50,9 +53,6 @@ pub fn enabled() -> bool {
         .any(|c| now.eq_ignore_ascii_case(&c))
 }
 
-/** Windows reads a Run value up to this many characters */
-const MAX_RUN: usize = 260;
-
 /** A Run value an earlier version wrote for this program (exactly that) gets the restart after a crash, from the next sign-in.
  * Done once at start, before Settings can change it; not when the new value would be too long for the Run key */
 pub fn update() {
@@ -64,9 +64,24 @@ pub fn update() {
     }
 }
 
+/** The value to write: kept running; without that when the Run key can't hold it (no restart after a crash), None when even
+ * the program's path is too long */
+fn fitting(kept: Option<String>, plain: Option<String>) -> Option<String> {
+    [kept, plain]
+        .into_iter()
+        .flatten()
+        .find(|c| c.chars().count() < MAX_RUN)
+}
+
 /** Starts this program at sign-in, or stops doing so */
 pub fn set(on: bool) -> Result<(), String> {
-    let cmd = command().ok_or("Couldn't find this program")?;
+    let cmd = if on {
+        earlier_command().ok_or("Couldn't find this program")?;
+        fitting(command(), earlier_command())
+            .ok_or("This program's path is too long to start with Windows")?
+    } else {
+        String::new()
+    };
     unsafe {
         let mut key = HKEY::default();
         if RegCreateKeyExW(
@@ -101,5 +116,22 @@ pub fn set(on: bool) -> Result<(), String> {
         } else {
             Err("Couldn't change what starts with Windows".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_run_value_drops_the_restart_only_when_it_would_be_too_long() {
+        let path = |n: usize| format!("\"C:\\{}\\h.exe\"", "a".repeat(n));
+        let kept = |n: usize| format!("{} --keep-running", path(n));
+        assert_eq!(fitting(Some(kept(10)), Some(path(10))), Some(kept(10)));
+        // 250 + the quotes, the folder and the name: the flag no longer fits, the path does
+        let n = 240;
+        assert!(kept(n).len() >= MAX_RUN && path(n).len() < MAX_RUN);
+        assert_eq!(fitting(Some(kept(n)), Some(path(n))), Some(path(n)));
+        assert_eq!(fitting(Some(kept(300)), Some(path(300))), None);
     }
 }
