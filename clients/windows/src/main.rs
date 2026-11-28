@@ -6,6 +6,7 @@ mod art;
 mod demo;
 mod gfx;
 mod glass;
+mod keep;
 mod model;
 mod notch;
 mod prefs;
@@ -396,6 +397,8 @@ fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<(), String> {
 }
 
 pub fn quit() {
+    // A watcher (started at sign-in) doesn't start it again, also when this copy was started by hand while it waited
+    keep::quit();
     tray::remove();
     unsafe { PostQuitMessage(0) };
 }
@@ -469,10 +472,19 @@ fn reader(rx: mpsc::Receiver<()>) {
 }
 
 fn main() -> windows::core::Result<()> {
+    // Started at sign-in: a watcher that starts the app, and starts it again after a crash
+    if std::env::args().any(|a| a == keep::FLAG) {
+        keep::run();
+        return Ok(());
+    }
     unsafe {
         // One notch per sign-in
         let _single = CreateMutexW(None, true, w!("Local\\HeadroomDesktop"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            return Ok(());
+        }
+        // Started by the watcher just as a copy started by hand was quit: that Quit stands
+        if std::env::var_os(keep::KEPT).is_some() && keep::quit_asked() {
             return Ok(());
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -497,6 +509,8 @@ fn main() -> windows::core::Result<()> {
 
     // HEADROOM_DESKTOP_OPEN=1 keeps the notch open with its first card (for checking the look without the pointer)
     let pinned = std::env::var_os("HEADROOM_DESKTOP_OPEN").is_some();
+    // A Run value from an earlier version gets the restart after a crash (before Settings can be opened to change it)
+    startup::update();
     tray::create()?;
     notch::create(pinned)?;
     std::thread::spawn(move || reader(rx));
