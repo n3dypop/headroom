@@ -509,7 +509,10 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      another): the notch opens with a ring per provider (what is left of its 5-hour limit, its weekly limit as the thin outer ring).
      Over a ring, a card shows every limit, as the widget's large size does.
    - Click a ring to read the server now. It reads at most once every 5 minutes, and waits longer after failures.
-   - The tray icon's menu lists each provider and has **Refresh now**, **Settings…** and **Quit Headroom**.
+   - The tray icon's ring shows what is left on average: for each provider, the same limit as its notch ring (the 5-hour
+     one, else the weekly one), then the mean of those, leaving out providers whose values are old.
+     Its tooltip gives each provider's figure; its menu lists each provider and has **Refresh now**, **Settings…** and
+     **Quit Headroom**.
    - On a screen less than 300 px high (after scaling), the card points to the tray menu instead of listing the limits that don't fit.
 5. **Settings** (from the tray menu) has four tabs. Only **Connection** needs **Save**; the other tabs take each change at once.
    - **Connection:** the Worker URL, the read token, and the sample data.
@@ -565,8 +568,9 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
    and the read token, and choose **Save**. The token is kept in your login keychain (as `headroom-desktop`), for that server only.
    To look around first, choose **Show sample data instead of the server**.
 4. **Use it** as on Windows (section 6, step 4): the nub at the right edge opens the notch, a ring shows its card, a click reads the
-   server (at most once every 5 minutes), and the menu bar item lists each provider with **Refresh now**, **Settings…** and
-   **Quit Headroom**. On a trackpad, the card's rows scroll when they don't fit.
+   server (at most once every 5 minutes), the menu bar item's ring shows what is left on average, as the tray icon does, and
+   its menu lists each provider with **Refresh now**, **Settings…** and **Quit Headroom**. On a trackpad, the card's rows scroll
+   when they don't fit.
 5. **Settings** has the same four tabs as on Windows (section 6, step 5). On macOS 26 and later, **Liquid Glass** is the system's
    own glass (on earlier versions, its translucent material), so nothing is read from the screen; **Start Headroom when you log in**
    adds a `com.headroom.desktop.plist` to `~/Library/LaunchAgents/`, used from the next login.

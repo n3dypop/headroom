@@ -675,7 +675,10 @@ impl Notch {
             .unwrap_or_default();
         self.footer = crate::footer(&snap, now);
         self.set_tick();
-        crate::tray::set(model::tray_model(&self.cells, Some(&self.footer.0)));
+        crate::tray::set(
+            model::tray_model(&self.cells, Some(&self.footer.0)),
+            model::icon_level(&self.cells),
+        );
         if self.card.is_some_and(|i| i >= self.cells.len().max(1)) {
             self.card = Some(0);
         }

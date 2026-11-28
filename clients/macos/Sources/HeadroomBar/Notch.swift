@@ -283,7 +283,7 @@ final class NotchController {
     fileprivate var cardBox: CGRect?
     fileprivate var upBox: CGRect?
     fileprivate var downBox: CGRect?
-    var onTray: ((Tray) -> Void)?
+    var onTray: ((Tray, Double?) -> Void)?
 
     init(app: AppState, pinned: Bool) {
         self.app = app
@@ -552,7 +552,7 @@ final class NotchController {
         }
         cells = shown.map { notchModel($0, now, TimeZone.current) } ?? []
         footer = foot
-        onTray?(trayModel(cells, footer: footer.0))
+        onTray?(trayModel(cells, footer: footer.0), iconLevel(cells))
         if let c = card, c >= count { card = 0 }
         setTick()
         redraw()
