@@ -268,7 +268,9 @@ pub fn make(size: i32, pct: u32) -> Result<HICON> {
                 }
             }
         }
-        let mask = CreateBitmap(size, size, 1, 1, None);
+        // A blank AND mask (rows of whole 16-bit words): the colour bitmap's alpha does the rest
+        let mask_bits = vec![0u8; (((size + 15) / 16) * 2 * size) as usize];
+        let mask = CreateBitmap(size, size, 1, 1, Some(mask_bits.as_ptr() as *const _));
         let icon = CreateIconIndirect(&ICONINFO {
             fIcon: TRUE,
             xHotspot: 0,

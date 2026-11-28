@@ -1244,11 +1244,13 @@ fn left_of(s: &Shown) -> f64 {
     (s.remaining_percent / 100.0).clamp(0.0, 1.0)
 }
 
-/** The tray icon's ring: the mean, over the providers shown, of what is left of each one's ring limit (its shortest one, as
- * the notch's ring shows); None when no provider has one */
+/** The tray icon's ring: the mean, over the providers shown, of what is left of each one's ring limit (its shortest overall
+ * one, as the notch's ring shows: the 5-hour limit, else the weekly one). A provider whose values are old (its dot grey) is left
+ * out. None when no provider has one */
 pub fn icon_level(cells: &[Cell]) -> Option<f64> {
     let lefts: Vec<f64> = cells
         .iter()
+        .filter(|c| c.fresh.level != "old")
         .filter_map(|c| c.headline.as_ref().map(|h| h.left))
         .collect();
     if lefts.is_empty() {
@@ -1442,8 +1444,15 @@ mod tests {
         assert!((icon_level(&cells).unwrap() - mean).abs() < 0.01);
         // A provider without a ring (no data) is left out of the mean
         let rest = cells.iter().skip(1).map(text_left).sum::<f64>() / (cells.len() - 1) as f64;
-        cells[0].headline = None;
-        assert!((icon_level(&cells).unwrap() - rest).abs() < 0.01);
+        let mut without = cells.clone();
+        without[0].headline = None;
+        assert!((icon_level(&without).unwrap() - rest).abs() < 0.01);
+        // So is one whose values are old
+        let mut old = cells.clone();
+        old[0].fresh.level = "old";
+        assert!((icon_level(&old).unwrap() - rest).abs() < 0.01);
+        old[0].fresh.level = "stale";
+        assert!((icon_level(&old).unwrap() - mean).abs() < 0.01);
         // No ring at all: nothing to show (the icon keeps its usual look)
         cells.iter_mut().for_each(|c| c.headline = None);
         assert_eq!(icon_level(&cells), None);

@@ -857,10 +857,11 @@ private func leftOf(_ s: Shown) -> Double {
     return Swift.min(1, Swift.max(0, s.remainingPercent / 100))
 }
 
-/** The menu bar icon's ring: the mean, over the providers shown, of what is left of each one's ring limit (its shortest one,
- * as the notch's ring shows); nil when no provider has one */
+/** The menu bar icon's ring: the mean, over the providers shown, of what is left of each one's ring limit (its shortest overall
+ * one, as the notch's ring shows: the 5-hour limit, else the weekly one). A provider whose values are old (its dot grey) is left
+ * out. nil when no provider has one */
 public func iconLevel(_ cells: [Cell]) -> Double? {
-    let lefts = cells.compactMap { $0.headline?.left }
+    let lefts = cells.filter { $0.fresh.level != "old" }.compactMap { $0.headline?.left }
     if lefts.isEmpty { return nil }
     return lefts.reduce(0, +) / Double(lefts.count)
 }

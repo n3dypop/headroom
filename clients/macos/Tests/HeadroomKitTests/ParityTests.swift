@@ -125,6 +125,11 @@ final class ParityTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(iconLevel(cells)), mean, accuracy: 0.01)
         // A provider without a ring (no data) is left out of the mean
         let rest = cells.dropFirst().map(textLeft).reduce(0, +) / Double(cells.count - 1)
+        var old = cells
+        old[0].fresh.level = "old"
+        XCTAssertEqual(try XCTUnwrap(iconLevel(old)), rest, accuracy: 0.01)
+        old[0].fresh.level = "stale"
+        XCTAssertEqual(try XCTUnwrap(iconLevel(old)), mean, accuracy: 0.01)
         cells[0].headline = nil
         XCTAssertEqual(try XCTUnwrap(iconLevel(cells)), rest, accuracy: 0.01)
         // No ring at all: nothing to show (the icon keeps its usual look)

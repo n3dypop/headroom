@@ -509,9 +509,10 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      another): the notch opens with a ring per provider (what is left of its 5-hour limit, its weekly limit as the thin outer ring).
      Over a ring, a card shows every limit, as the widget's large size does.
    - Click a ring to read the server now. It reads at most once every 5 minutes, and waits longer after failures.
-   - The tray icon's ring shows what is left on average: for each provider, the limit its notch ring shows (the shortest one
-     in use), then the mean of those. Its tooltip gives each provider's figure; its menu lists each provider and has
-     **Refresh now**, **Settings…** and **Quit Headroom**.
+   - The tray icon's ring shows what is left on average: for each provider, the limit its notch ring shows (its shortest
+     overall limit: the 5-hour one, else the weekly one), then the mean of those, leaving out providers whose values are old.
+     Its tooltip gives each provider's figure; its menu lists each provider and has **Refresh now**, **Settings…** and
+     **Quit Headroom**.
    - On a screen less than 300 px high (after scaling), the card points to the tray menu instead of listing the limits that don't fit.
 5. **Settings** (from the tray menu) has four tabs. Only **Connection** needs **Save**; the other tabs take each change at once.
    - **Connection:** the Worker URL, the read token, and the sample data.
