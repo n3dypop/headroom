@@ -35,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.status = status
         // HEADROOM_DESKTOP_OPEN=1 keeps the notch open with its first card (for checking the look without the pointer)
         let notch = NotchController(app: app, pinned: ProcessInfo.processInfo.environment["HEADROOM_DESKTOP_OPEN"] != nil)
-        notch.onTray = { status.set($0) }
+        notch.onTray = { status.set($0, left: $1) }
         self.notch = notch
         app.onChange = { [weak notch] in notch?.refresh() }
         // A change in the settings' Placement, Appearance or Behavior: placed and drawn again at once
@@ -74,6 +74,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = main
     }
 }
+
+// Started from a terminal: on by itself, so closing the terminal doesn't end it (before anything else, the lock included)
+detachFromTerminal()
 
 let application = NSApplication.shared
 // No Dock icon: the notch and the menu bar item are the app

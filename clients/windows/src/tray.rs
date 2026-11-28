@@ -1,10 +1,12 @@
-//! The tray icon: its tooltip says what is left; its menu lists each provider, then Refresh now, Settings… and Quit.
+//! The tray icon: its ring shows what is left (the mean over the providers, see ringicon.rs), its tooltip says it per provider;
+//! its menu lists each provider, then Refresh now, Settings… and Quit.
 
 use crate::model::Tray;
 use std::cell::RefCell;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -17,7 +19,16 @@ const ID_LINES: u32 = 200;
 struct State {
     hwnd: HWND,
     icon: HICON,
+    /** Made here (destroyed when replaced), not the system's shared one */
+    icon_owned: bool,
+    /** What the icon's ring shows, in whole percents (u32::MAX: not a drawn ring yet), and its size */
+    pct: u32,
+    size: i32,
     shown: Tray,
+    /** Whether the shell has the icon (else it is added again with the next change) */
+    added: bool,
+    /** Whether the shell took the last change (else it is sent again with the next) */
+    sent: bool,
     /** Sent when Explorer starts again: the icon must be added again */
     taskbar_created: u32,
 }
@@ -53,27 +64,60 @@ fn data(s: &State) -> NOTIFYICONDATAW {
     d
 }
 
-fn add(s: &State) {
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_ADD, &data(s));
-    }
+/** Adds the icon to the tray; whether the shell has it now. Adding fails when it is there already (Windows also says the
+ * taskbar was made again after a DPI change, with the icon still in it): then it is changed in place */
+fn add(d: &NOTIFYICONDATAW) -> bool {
+    unsafe { Shell_NotifyIconW(NIM_ADD, d).as_bool() || Shell_NotifyIconW(NIM_MODIFY, d).as_bool() }
 }
 
-/** Shows new lines and a new tooltip (only when they changed) */
-pub fn set(next: Tray) {
+/** Shows new lines, a new tooltip and what is left on the icon (only when they changed). `left`: 0 to 1, None for the icon's
+ * usual look */
+pub fn set(next: Tray, left: Option<f64>) {
+    let pct = crate::ringicon::percent(left);
     let update = TRAY.with(|t| {
         let mut t = t.try_borrow_mut().ok()?;
         let s = t.as_mut()?;
-        if s.shown == next {
+        let size = icon_size(s.hwnd);
+        let redraw = s.pct != pct || s.size != size;
+        if s.added && s.sent && s.shown == next && !redraw {
             return None;
         }
-        s.shown = next;
-        Some(data(s))
-    });
-    if let Some(d) = update {
-        unsafe {
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+        if redraw {
+            // Kept as it was when a new one can't be made (tried again with the next change)
+            if let Ok(icon) = crate::ringicon::make(size, pct) {
+                s.replace_icon(icon, true);
+                s.pct = pct;
+                s.size = size;
+            }
         }
+        s.shown = next;
+        Some((data(s), s.added))
+    });
+    if let Some((d, added)) = update {
+        // Not in the tray yet (adding it failed at start, or after Explorer started again): added now with the change
+        let ok = if added {
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) }.as_bool()
+        } else {
+            add(&d)
+        };
+        TRAY.with(|t| {
+            if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
+                s.added = s.added || ok;
+                s.sent = ok;
+            }
+        });
+    }
+}
+
+impl State {
+    fn replace_icon(&mut self, icon: HICON, owned: bool) {
+        if self.icon_owned {
+            unsafe {
+                let _ = DestroyIcon(self.icon);
+            }
+        }
+        self.icon = icon;
+        self.icon_owned = owned;
     }
 }
 
@@ -83,7 +127,9 @@ pub fn remove() {
     };
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &data(&s));
-        let _ = DestroyIcon(s.icon);
+        if s.icon_owned {
+            let _ = DestroyIcon(s.icon);
+        }
     }
 }
 
@@ -157,22 +203,55 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     });
     if created == Some(msg) && msg != 0 {
         if let Some(d) = current() {
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_ADD, &d);
-            }
+            let ok = add(&d);
+            TRAY.with(|t| {
+                if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
+                    s.added = ok;
+                    s.sent = ok;
+                }
+            });
         }
         return LRESULT(0);
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-/** The tray icon, from the app's own icon (a PNG, which Windows takes as an icon image) */
-fn load_icon() -> Result<HICON> {
-    let png = include_bytes!("../icons/tray.png");
+/** The tray's icon size, at the DPI the tray window has now */
+fn icon_size(hwnd: HWND) -> i32 {
     unsafe {
-        let size = GetSystemMetrics(SM_CXSMICON);
-        CreateIconFromResourceEx(png, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR)
+        let dpi = GetDpiForWindow(hwnd);
+        let at_dpi = if dpi > 0 {
+            GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+        } else {
+            0
+        };
+        if at_dpi > 0 {
+            at_dpi
+        } else {
+            GetSystemMetrics(SM_CXSMICON)
+        }
     }
+}
+
+/** The first icon: the ring in its usual look; else the app's own PNG (which Windows takes as an icon image); else the system's.
+ * With whether it was made here, and the ring it shows (u32::MAX when not a drawn one: drawn at the next change) */
+fn first_icon(size: i32) -> (HICON, bool, u32) {
+    let usual = crate::ringicon::percent(None);
+    if let Ok(icon) = crate::ringicon::make(size, usual) {
+        return (icon, true, usual);
+    }
+    // Copied into memory aligned to 4 bytes, as Windows wants it
+    let png = include_bytes!("../icons/tray.png");
+    let mut words = vec![0u32; png.len().div_ceil(4)];
+    let bytes = unsafe { std::slice::from_raw_parts_mut(words.as_mut_ptr() as *mut u8, png.len()) };
+    bytes.copy_from_slice(png);
+    if let Ok(icon) =
+        unsafe { CreateIconFromResourceEx(bytes, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR) }
+    {
+        return (icon, true, u32::MAX);
+    }
+    let shared = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
+    (shared, false, u32::MAX)
 }
 
 pub fn create() -> Result<()> {
@@ -200,16 +279,25 @@ pub fn create() -> Result<()> {
             Some(hinst.into()),
             None,
         )?;
+        let size = icon_size(hwnd);
+        let (icon, icon_owned, pct) = first_icon(size);
         let state = State {
             hwnd,
-            icon: load_icon()?,
+            icon,
+            icon_owned,
+            pct,
+            size,
+            added: false,
+            sent: false,
             shown: Tray {
                 lines: Vec::new(),
                 tooltip: "Headroom".to_string(),
             },
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
-        add(&state);
+        let mut state = state;
+        state.added = add(&data(&state));
+        state.sent = state.added;
         TRAY.with(|t| *t.borrow_mut() = Some(state));
     }
     Ok(())

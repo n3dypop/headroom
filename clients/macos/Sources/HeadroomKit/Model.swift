@@ -774,6 +774,8 @@ public struct Headline {
     public var text: String
     public var pieces: Pieces
     public var warn: Bool
+    /** What is left of it, 0 to 1 (for the menu bar icon; not part of the widget's answers) */
+    public var left: Double
 }
 
 public struct Fresh {
@@ -832,7 +834,7 @@ public func notchModel(_ view: View, _ now: Double, _ tz: TimeZone) -> [Cell] {
             name: g.name,
             plan: g.plan,
             color: brandColor(g.provider),
-            headline: headline.map { Headline(id: $0.w.id, text: remainingText($0), pieces: pieces($0, now), warn: timeLine($0, now).1) },
+            headline: headline.map { Headline(id: $0.w.id, text: remainingText($0), pieces: pieces($0, now), warn: timeLine($0, now).1, left: leftOf($0)) },
             weekly: weekly.map { pieces($0, now) },
             stale: level == "stale" || level == "old",
             fresh: Fresh(level: level, color: freshColor(level)),
@@ -847,6 +849,21 @@ public func notchModel(_ view: View, _ now: Double, _ tz: TimeZone) -> [Cell] {
             }
         )
     }
+}
+
+/** What is left of a limit, 0 to 1 */
+private func leftOf(_ s: Shown) -> Double {
+    if s.w.usedPercent >= 100 || !s.remainingPercent.isFinite { return 0 }
+    return Swift.min(1, Swift.max(0, s.remainingPercent / 100))
+}
+
+/** The menu bar icon's ring: the mean, over the providers shown, of what is left of each one's ring limit (its shortest overall
+ * one, as the notch's ring shows: the 5-hour limit, else the weekly one). A provider whose values are old (its dot grey) is left
+ * out. nil when no provider has one */
+public func iconLevel(_ cells: [Cell]) -> Double? {
+    let lefts = cells.filter { $0.fresh.level != "old" }.compactMap { $0.headline?.left }
+    if lefts.isEmpty { return nil }
+    return lefts.reduce(0, +) / Double(lefts.count)
 }
 
 /** The menu's lines and its tooltip */
