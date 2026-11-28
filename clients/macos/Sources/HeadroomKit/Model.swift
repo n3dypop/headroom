@@ -86,6 +86,7 @@ public struct Window {
     public var confidence: String?
     public var fetchedAt: String?
     public var resetsAt: String?
+    public var rate15m: Double?
     public var rate60m: Double?
     public var rate24h: Double?
     /** The rate the server's forecast used. nil when the field is absent (an older server: no forecast is drawn) */
@@ -99,6 +100,8 @@ public struct Provider {
     public var plan: String?
     public var errorCode: String?
     public var blocked: Bool?
+    /** The PC whose fetch the values came from (its name as registered on the server) */
+    public var collector: String?
     public var mainWindowIds: [String]
     public var windowIds: [String]
     /** In the order of windowIds */
@@ -233,6 +236,13 @@ func idList(_ v: JSON?) -> [String]? {
     return ids
 }
 
+/** A PC's name as the server registers it: lowercase letters, digits and -, up to 32, not starting with - */
+func collectorName(_ s: String) -> Bool {
+    let b = Array(s.utf8)
+    let ok = { (c: UInt8) in (c >= 97 && c <= 122) || (c >= 48 && c <= 57) }
+    return (1...32).contains(b.count) && ok(b[0]) && b.allSatisfy { ok($0) || $0 == 45 }
+}
+
 private func sameSet(_ list: [String], _ expected: [String]) -> Bool {
     let seen = Set(list)
     return seen.count == list.count && list.count == expected.count && expected.allSatisfy { seen.contains($0) }
@@ -251,6 +261,7 @@ private func sanitizeWindow(_ w: JSON) -> Window? {
         confidence: oneOf(o["confidence"], CONFIDENCES),
         fetchedAt: text(o["fetched_at"], 40),
         resetsAt: text(o["resets_at"], 40),
+        rate15m: num(o["rate_15m"]),
         rate60m: num(o["rate_60m"]),
         rate24h: num(o["rate_24h"]),
         ratePace: o.keys.contains("rate_pace") ? .some(num(o["rate_pace"])) : nil,
@@ -288,6 +299,7 @@ private func sanitizeProvider(_ p: JSON?) -> Sanitized {
         plan: oneOf(o["plan"], PLAN_NAMES.map(\.0)),
         errorCode: errorCode,
         blocked: denied ? nil : o["blocked"]?.bool,
+        collector: denied ? nil : o["collector"]?.string.flatMap { collectorName($0) ? $0 : nil },
         mainWindowIds: denied ? [] : main,
         windowIds: denied ? [] : all,
         windows: denied ? [] : windows
@@ -864,6 +876,306 @@ public func iconLevel(_ cells: [Cell]) -> Double? {
     let lefts = cells.filter { $0.fresh.level != "old" }.compactMap { $0.headline?.left }
     if lefts.isEmpty { return nil }
     return lefts.reduce(0, +) / Double(lefts.count)
+}
+
+// MARK: - What the details window shows (the widget's details screen)
+
+private let DETAIL_ERROR_NAMES: [(String, String)] = [("account_changed", "Paused: check the account"), ("login_required", "Check the sign-in")]
+private let NOT_SET_UP_TEXT = "Not set up"
+private let NOT_SET_UP_HINT = "Not turned on on any PC, or no value sent yet. Gemini is on by default only on Windows 11 with a checked agy; elsewhere "
+    + "set enabled = true under [gemini] in config.toml, and set up Antigravity's statusLine (docs/install.md 2.8)"
+private let DENIED_HINT = "The service denied access, so fetching stopped on every PC. Check the account, then on a PC run the command headroom "
+    + "status shows (headroom collect --provider <name> --resume-access <stop>)"
+private let SYMBOL_RESET = "↻"
+private let SYMBOL_RUNOUT = "⚠\u{FE0E}"
+private let SYMBOL_LASTS = "✓"
+private let SYMBOL_LIMIT = "⊘"
+private let SYMBOL_PACE = "↗\u{FE0E}"
+private let SYMBOL_RECENT = "◔"
+private let SYMBOL_UNKNOWN = "…"
+
+/** What to do about a provider's error (its cause is on the PC that fetched it: headroom status there tells more) */
+private func errorHint(_ code: String, _ provider: String) -> String {
+    switch code {
+    case "access_denied": return DENIED_HINT
+    case "account_changed":
+        return "A PC paused fetching: it saw another account, or couldn't read what it knew of this one. Run headroom status on that PC to "
+            + "see which, before accepting anything there (headroom collect --provider \(provider) --accept-account starts a new history)."
+    case "login_required": return "A PC needs the CLI signed in, or couldn't tell its account. Run headroom status on that PC to see which."
+    case "not_installed": return "The CLI isn't found on the PC that fetches it."
+    case "safety_stop": return "A PC paused fetching for safety. Run headroom status there to see why."
+    default: return "The last fetch failed, so the values shown (if any) are from before. Run headroom status on the PC to see why."
+    }
+}
+
+/** "45m", "3h", "3h 10m" below 48 hours, "3d", "3d 4h" beyond */
+func formatDuration(_ minutes: Double) -> String {
+    let r = jsRound(minutes)
+    let m = r.isFinite ? Int(Swift.max(0, Swift.min(r, 1e15))) : 0
+    if m < 60 { return "\(m)m" }
+    if m < 48 * 60 {
+        let (h, rest) = (m / 60, m % 60)
+        return rest == 0 ? "\(h)h" : "\(h)h \(rest)m"
+    }
+    let (d, h) = (m / 1440, (m % 1440) / 60)
+    return h == 0 ? "\(d)d" : "\(d)d \(h)h"
+}
+
+/** "in 45m", "in 3h 10m", "in 3d" (days only beyond 48 hours) */
+private func inText(_ minutes: Double) -> String {
+    minutes >= 48 * 60 ? "in \(jsNumber(jsRound(minutes / 1440)))d" : "in \(formatDuration(minutes))"
+}
+
+/** A tile's time: the clock (24-hour) as the value, and under it the weekday beyond 24 hours and a tail */
+private func tileTime(_ date: Double, _ now: Double, _ tail: String) -> (String, String) {
+    guard date.isFinite else { return ("", tail) }
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = displayZone
+    let c = cal.dateComponents([.hour, .minute, .weekday], from: Date(timeIntervalSince1970: (date / 1000).rounded(.down)))
+    let main = String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
+    let day = (date - now) / MINUTE > 24 * 60 ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][((c.weekday ?? 1) - 1) % 7] : ""
+    return (main, [day, tail].filter { !$0.isEmpty }.joined(separator: " · "))
+}
+
+/** A rate (%/h) with the widget's rounding; nil if not measured */
+private func rateNumber(_ rate: Double?) -> Double? {
+    guard let r = rate, r.isFinite, r >= 0 else { return nil }
+    return r < 10 ? jsRound(r * 10) / 10 : jsRound(r)
+}
+
+/** Text as JavaScript reads it as a condition: none and "" are false */
+private func truthy(_ s: String?) -> Bool {
+    !(s ?? "").isEmpty
+}
+
+/** The reset time, when it is still ahead */
+private func resetDate(_ s: Shown, _ now: Double) -> Double? {
+    if !truthy(s.w.resetsAt) || s.resetPassed { return nil }
+    let t = parseTime(s.w.resetsAt)
+    return t.isFinite && t > now ? t : nil
+}
+
+/** A limit not used yet: no reset time, nothing used */
+private func notStarted(_ s: Shown) -> Bool {
+    !truthy(s.w.resetsAt) && !s.resetPassed && s.w.usedPercent == 0
+}
+
+/** The worst case under the confidence: time to the limit at the faster of the forecast's rate and the last 15 minutes' */
+private func worstText(_ s: Shown, _ now: Double) -> String {
+    let w = s.w
+    if w.usedPercent >= 100 { return "worst: now" }
+    let fetched = parseTime(w.fetchedAt)
+    let reset = parseTime(w.resetsAt)
+    if w.ratePace == nil || !fetched.isFinite { return "" }
+    guard let pace = paceOf(w) else { return "worst: lasts" }
+    let fast = w.rate15m.flatMap { $0.isFinite ? $0 : nil } ?? 0
+    let at = fetched + jsRound(((100 - w.usedPercent) / Swift.max(pace, fast)) * 3_600_000)
+    if reset.isFinite && at >= reset { return "worst: lasts" }
+    let left = (at - now) / MINUTE
+    return left < 1 ? "worst: now" : "worst: \(formatDuration(left))"
+}
+
+/** One fact of a limit in the details: a caption led by its symbol, a value and one gray line */
+public struct Tile: Equatable {
+    public var caption: String
+    public var main: String
+    public var sub: String
+    public var warn = false
+    /** Two columns wide (its line lists every rate) */
+    public var wide = false
+
+    var json: [String: Any] {
+        ["caption": caption, "main": main, "sub": sub, "warn": warn, "wide": wide]
+    }
+}
+
+/** The facts of one limit, in the widget's order: Reset, Forecast, Confidence, then Pace (wide) and Recent */
+private func detailTiles(_ s: Shown, _ now: Double) -> [Tile] {
+    let w = s.w
+    var tiles: [Tile] = []
+    let resetCaption = "\(SYMBOL_RESET) Reset"
+    if let reset = resetDate(s, now) {
+        let (main, sub) = tileTime(reset, now, inText((reset - now) / MINUTE))
+        tiles.append(Tile(caption: resetCaption, main: main, sub: sub))
+    } else if s.resetPassed {
+        tiles.append(Tile(caption: resetCaption, main: "Passed", sub: "shown as 0%"))
+    } else if notStarted(s) {
+        tiles.append(Tile(caption: resetCaption, main: "Not started", sub: "on first use"))
+    } else {
+        tiles.append(Tile(caption: resetCaption, main: "—", sub: "unknown"))
+    }
+    let p = projectionOf(s, now)
+    if s.resetPassed {
+        tiles.append(Tile(caption: "Forecast", main: "—", sub: "next value"))
+    } else if w.usedPercent >= 100 {
+        tiles.append(Tile(caption: "\(SYMBOL_LIMIT) Forecast", main: "At limit", sub: "until reset"))
+    } else if let p, p.runsOut, let at = p.at {
+        let (main, sub) = tileTime(at, now, "runs out")
+        tiles.append(Tile(caption: "\(SYMBOL_RUNOUT) Forecast", main: main, sub: sub, warn: true))
+    } else if let p {
+        tiles.append(Tile(caption: "\(SYMBOL_LASTS) Forecast", main: "+\(jsNumber(jsRound(p.consume)))%", sub: "by the reset"))
+    } else if runOutPassed(s, now) {
+        tiles.append(Tile(caption: "\(SYMBOL_RUNOUT) Forecast", main: "Likely", sub: "at the limit", warn: true))
+    } else {
+        let why = w.confidence == "insufficient" ? "no data yet" : w.confidence == "low" ? "uncertain" : "unavailable"
+        tiles.append(Tile(caption: "Forecast", main: "—", sub: why))
+    }
+    if let c = w.confidence, !s.resetPassed {
+        let name = c == "high" ? "High" : c == "medium" ? "Medium" : c == "low" ? "Low" : "Too little"
+        let sub = c == "high" || c == "medium" ? worstText(s, now) : "not drawn"
+        tiles.append(Tile(caption: "Confidence", main: name, sub: sub))
+    } else {
+        tiles.append(Tile(caption: "Confidence", main: "—", sub: "no forecast"))
+    }
+    let five = w.id.contains("five_hour")
+    let measured: [(String, Double?)] = [("15m", w.rate15m), ("1h", w.rate60m), ("24h", w.rate24h)]
+    let rates: [(String, Double)] = measured.compactMap { k, v in rateNumber(v).map { (k, $0) } }
+    let (first, second) = five ? ("1h", "24h") : ("24h", "1h")
+    let lead = rates.first(where: { $0.0 == first }) ?? rates.first(where: { $0.0 == second }) ?? rates.first
+    let paceCaption = "\(SYMBOL_PACE) Pace"
+    if let lead, !s.resetPassed {
+        let (k, r) = lead
+        let parts = ["over \(k)"] + rates.filter { $0.0 != k }.map { "\($0.0) \(jsNumber($0.1))%/h" }
+        tiles.append(Tile(caption: paceCaption, main: "\(jsNumber(r))%/h", sub: parts.joined(separator: " · "), wide: true))
+    } else {
+        tiles.append(Tile(caption: paceCaption, main: "—", sub: "not measured", wide: true))
+    }
+    let recentCaption = "\(SYMBOL_RECENT) Recent"
+    if let r = w.recentConsumedPercent, !s.resetPassed, w.recentQuality != "unknown" {
+        let approx = w.recentQuality == "approx" ? "≈" : ""
+        let sub: String
+        if let m = w.recentMinutes, m != 0, !m.isNaN {
+            sub = "last \(formatDuration(m))"
+        } else {
+            sub = "recently"
+        }
+        tiles.append(Tile(caption: recentCaption, main: "\(approx)\(jsNumber(jsRound(r * 10) / 10))%", sub: sub))
+    } else {
+        tiles.append(Tile(caption: recentCaption, main: "—", sub: "no data"))
+    }
+    return tiles
+}
+
+/** A scope's name in the details (fuller than the widget's columns: Claude/GPT) */
+private func detailScopeName(_ scope: String) -> String {
+    lookup(SCOPE_NAMES, scope) ?? (plainWord(scope) ? scope : "Other")
+}
+
+/** A limit's heading in the details: "5h limit", "Weekly limit", "Fable weekly", "Claude/GPT 5h" */
+private func limitLabel(_ w: Window) -> String {
+    let name = windowName(w)
+    if let scope = w.scope, !scope.isEmpty { return "\(detailScopeName(scope)) \(name.lowercased())" }
+    return "\(name) limit"
+}
+
+/** The order of a provider's limits: the overall ones, the per-model and per-group ones, then those shown in the details only;
+ * in each, the shorter first (5h before weekly), else as the view has them */
+private func detailOrder(_ p: Provider) -> [Window] {
+    func rank(_ w: Window) -> (Int, Int) {
+        let group = p.mainWindowIds.contains(w.id) ? 0 : w.detailOnly ? 2 : 1
+        let length = w.id.contains("five_hour") ? 0 : w.id.contains("seven_day") ? 1 : 2
+        return (group, length)
+    }
+    // A stable sort: equal ranks keep their order
+    return p.windowIds.compactMap { p.window($0) }.enumerated().sorted { a, b in
+        let (ra, rb) = (rank(a.element), rank(b.element))
+        return ra != rb ? ra < rb : a.offset < b.offset
+    }.map(\.element)
+}
+
+/** Minutes since the oldest fetch among a provider's overall limits (all limits without overall ones) */
+private func providerAge(_ p: Provider, _ now: Double) -> Double? {
+    let ids = p.mainWindowIds.isEmpty ? p.windows.map(\.id) : p.mainWindowIds
+    guard let oldest = ids.compactMap({ p.window($0) }).map({ parseTime($0.fetchedAt) }).filter(\.isFinite).min() else { return nil }
+    return Swift.max(0, ((now - oldest) / MINUTE).rounded(.down))
+}
+
+/** Why a provider shows no limits, or what went wrong, and what to do */
+public struct DetailMessage: Equatable {
+    public var text: String
+    public var hint: String
+}
+
+/** One limit in the details */
+public struct DetailLimit {
+    public var id: String
+    public var label: String
+    public var left: String
+    /** Its value is old (drawn faded) */
+    public var old: Bool
+    public var pieces: Pieces
+    public var tiles: [Tile]
+}
+
+/** One provider's section in the details */
+public struct DetailProvider {
+    public var provider: String
+    public var name: String
+    public var color: String
+    /** The plan's name (Max, Pro, ...) */
+    public var plan: String?
+    /** Which PC fetched the values */
+    public var collector: String?
+    /** How long ago ("now", "3m", ""): the oldest of its overall limits */
+    public var age: String
+    public var fresh: Fresh
+    public var message: DetailMessage?
+    /** "5h limit: Not available" (values fetched, overall limits but no 5-hour one) */
+    public var missingFiveHour: Bool
+    public var limits: [DetailLimit]
+
+    /** In the shape the widget's answers are written in (tests/parity.json) */
+    public var json: [String: Any] {
+        [
+            "provider": provider, "name": name, "color": color, "plan": plan ?? NSNull(), "collector": collector ?? NSNull(), "age": age,
+            "fresh": ["level": fresh.level, "color": fresh.color],
+            "message": message.map { ["text": $0.text, "hint": $0.hint] as [String: Any] } ?? NSNull(),
+            "missing_five_hour": missingFiveHour,
+            "limits": limits.map { l -> [String: Any] in
+                ["id": l.id, "label": l.label, "left": l.left, "old": l.old, "pieces": l.pieces.json, "tiles": l.tiles.map(\.json)]
+            },
+        ]
+    }
+}
+
+/** What the details window shows: each provider the widget shows by default, with every limit and its facts */
+public func detailModel(_ view: View, _ now: Double, _ tz: TimeZone) -> [DetailProvider] {
+    displayZone = tz
+    return defaultProviders(view).map { id in
+        let p = view.provider(id)
+        let level = freshnessOf(view, id, now)
+        let age = p.flatMap { providerAge($0, now) }
+        var d = DetailProvider(
+            provider: id,
+            name: providerName(id),
+            color: brandColor(id),
+            plan: p?.plan.flatMap { lookup(PLAN_NAMES, $0) },
+            collector: p?.collector,
+            age: age.map { $0 < 1 ? "now" : formatDuration($0) } ?? "",
+            fresh: Fresh(level: level, color: freshColor(level)),
+            message: nil,
+            missingFiveHour: false,
+            limits: []
+        )
+        guard let p else {
+            let text = id == "gemini" ? NOT_SET_UP_TEXT : "No data"
+            d.message = DetailMessage(text: "\(SYMBOL_UNKNOWN) \(text)", hint: text == NOT_SET_UP_TEXT ? NOT_SET_UP_HINT : "")
+            return d
+        }
+        if let code = p.errorCode {
+            let name = lookup(DETAIL_ERROR_NAMES, code) ?? lookup(ERROR_NAMES, code) ?? ""
+            d.message = DetailMessage(text: "\(SYMBOL_RUNOUT) \(name)", hint: errorHint(code, id))
+        } else if p.windowIds.isEmpty {
+            d.message = DetailMessage(text: "\(SYMBOL_RUNOUT) No limits to show", hint: "")
+        }
+        d.missingFiveHour = (p.status == "ok" || p.status == "stale") && !p.mainWindowIds.isEmpty && !p.mainWindowIds.contains("five_hour")
+        d.limits = detailOrder(p).map { w in
+            let s = atDisplayTime(w, now)
+            return DetailLimit(id: w.id, label: limitLabel(s.w), left: (s.resetPassed ? "↻ " : "") + remainingText(s), old: s.valueStatus == "old",
+                               pieces: pieces(s, now), tiles: detailTiles(s, now))
+        }
+        return d
+    }
 }
 
 /** The menu's lines and its tooltip */
