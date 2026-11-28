@@ -744,7 +744,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             // Moved to a screen of another scale: the suggested size, then the controls and fonts at the new DPI
             WM_DPICHANGED => {
-                let r = &*(lp.0 as *const RECT);
+                let r = fitted(*(lp.0 as *const RECT));
                 let _ = SetWindowPos(
                     hwnd,
                     None,
@@ -756,6 +756,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 );
                 lay_out(hwnd, ((wp.0 >> 16) & 0xffff) as u32);
                 LRESULT(0)
+            }
+            // Minimized, the Overview isn't seen: its 30-second redraw stops, and starts again when restored
+            WM_SIZE => {
+                if let Some(o) = overview() {
+                    let seen = wp.0 as u32 != SIZE_MINIMIZED && PAGE.with(Cell::get) == OVERVIEW;
+                    crate::details::shown(o, seen);
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_CLOSE => {
                 let _ = DestroyWindow(hwnd);
@@ -779,6 +787,31 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
+        }
+    }
+}
+
+/** A window rectangle cut to the work area of the screen it is on (no larger, and moved inside) */
+fn fitted(r: RECT) -> RECT {
+    unsafe {
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return r;
+        }
+        let a = info.rcWork;
+        let w = (r.right - r.left).min(a.right - a.left);
+        let h = (r.bottom - r.top).min(a.bottom - a.top);
+        let left = r.left.clamp(a.left, a.right - w);
+        let top = r.top.clamp(a.top, a.bottom - h);
+        RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
         }
     }
 }
@@ -1052,7 +1085,8 @@ fn lay_out(dlg: HWND, dpi: u32) {
             let (x, mut y, cw, ch) = c.rect;
             // The status line at the bottom, however tall the window could be
             if c.id == ID_STATUS {
-                y = (bottom - 52).max(400);
+                // Always in view, even when a high scale on a small screen leaves less room than the sections take
+                y = (bottom - 44).max(0);
             }
             let font = if c.head { head } else { body };
             if c.checkbox {
