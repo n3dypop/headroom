@@ -507,7 +507,8 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
 4. **Use it.**
    - Move the pointer to the small nub at the right edge (with several monitors, of the one furthest right unless you choose
      another): the notch opens with a ring per provider (what is left of its 5-hour limit, its weekly limit as the thin outer ring).
-     Over a ring, a card shows every limit, as the widget's large size does.
+     A provider without a 5-hour limit shows its weekly limit in the ring, and the outer ring stays empty. Over a ring, a card
+     shows every limit, as the widget's large size does.
    - Click a ring to read the server now. It reads at most once every 5 minutes, and waits longer after failures.
    - The tray icon's ring shows what is left on average: for each provider, the same limit as its notch ring (the 5-hour
      one, else the weekly one), then the mean of those, leaving out providers whose values are old.
