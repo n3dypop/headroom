@@ -268,8 +268,15 @@ pub fn make(size: i32, pct: u32) -> Result<HICON> {
                 }
             }
         }
-        // A blank AND mask (rows of whole 16-bit words): the colour bitmap's alpha does the rest
-        let mask_bits = vec![0u8; (((size + 15) / 16) * 2 * size) as usize];
+        // The AND mask, for drawing that doesn't use the alpha: set where the icon is clear (rows of whole 16-bit words)
+        let stride = ((size + 15) / 16 * 2) as usize;
+        let mut mask_bits = vec![0u8; stride * size as usize];
+        for (i, p) in px.chunks_exact(4).enumerate() {
+            if p[3] == 0 {
+                let (x, y) = (i % size as usize, i / size as usize);
+                mask_bits[y * stride + x / 8] |= 0x80 >> (x % 8);
+            }
+        }
         let mask = CreateBitmap(size, size, 1, 1, Some(mask_bits.as_ptr() as *const _));
         let icon = CreateIconIndirect(&ICONINFO {
             fIcon: TRUE,
@@ -297,6 +304,32 @@ mod tests {
         assert_eq!(percent(Some(0.456)), 46);
         assert_eq!(percent(Some(1.2)), 100);
         assert_eq!(percent(Some(-0.1)), 0);
+    }
+
+    /** The icon's AND mask, a bit per pixel (rows of whole 16-bit words, top row first) */
+    fn mask(icon: HICON, size: i32) -> Vec<u8> {
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo};
+        unsafe {
+            let mut info = ICONINFO::default();
+            GetIconInfo(icon, &mut info).unwrap();
+            let mut bits = vec![0u8; ((size + 15) / 16 * 2 * size) as usize];
+            let n = GetBitmapBits(info.hbmMask, bits.len() as i32, bits.as_mut_ptr() as *mut _);
+            assert_eq!(n as usize, bits.len());
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+            let _ = DestroyIcon(icon);
+            bits
+        }
+    }
+
+    #[test]
+    fn the_mask_is_set_where_the_icon_is_clear() {
+        let size = 64;
+        let m = mask(make(size, 50).unwrap(), size);
+        let set = |x: usize, y: usize| m[y * 8 + x / 8] & (0x80 >> (x % 8)) != 0;
+        assert!(set(0, 0), "the corner");
+        assert!(!set(32, 32), "the middle");
+        assert!(!set(32, 4), "the square");
     }
 
     /** The icon's pixels (BGRA, top row first) */

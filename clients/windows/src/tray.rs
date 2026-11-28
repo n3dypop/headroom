@@ -25,6 +25,8 @@ struct State {
     pct: u32,
     size: i32,
     shown: Tray,
+    /** Whether the shell has the icon (else it is added again with the next change) */
+    added: bool,
     /** Whether the shell took the last change (else it is sent again with the next) */
     sent: bool,
     /** Sent when Explorer starts again: the icon must be added again */
@@ -62,10 +64,9 @@ fn data(s: &State) -> NOTIFYICONDATAW {
     d
 }
 
-fn add(s: &State) {
-    unsafe {
-        let _ = Shell_NotifyIconW(NIM_ADD, &data(s));
-    }
+/** Adds the icon to the tray; whether the shell took it */
+fn add(d: &NOTIFYICONDATAW) -> bool {
+    unsafe { Shell_NotifyIconW(NIM_ADD, d) }.as_bool()
 }
 
 /** Shows new lines, a new tooltip and what is left on the icon (only when they changed). `left`: 0 to 1, None for the icon's
@@ -77,7 +78,7 @@ pub fn set(next: Tray, left: Option<f64>) {
         let s = t.as_mut()?;
         let size = icon_size(s.hwnd);
         let redraw = s.pct != pct || s.size != size;
-        if s.sent && s.shown == next && !redraw {
+        if s.added && s.sent && s.shown == next && !redraw {
             return None;
         }
         if redraw {
@@ -89,12 +90,18 @@ pub fn set(next: Tray, left: Option<f64>) {
             }
         }
         s.shown = next;
-        Some(data(s))
+        Some((data(s), s.added))
     });
-    if let Some(d) = update {
-        let ok = unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) }.as_bool();
+    if let Some((d, added)) = update {
+        // Not in the tray yet (adding it failed at start, or after Explorer started again): added now with the change
+        let ok = if added {
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) }.as_bool()
+        } else {
+            add(&d)
+        };
         TRAY.with(|t| {
             if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
+                s.added = s.added || ok;
                 s.sent = ok;
             }
         });
@@ -195,9 +202,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     });
     if created == Some(msg) && msg != 0 {
         if let Some(d) = current() {
-            unsafe {
-                let _ = Shell_NotifyIconW(NIM_ADD, &d);
-            }
+            let ok = add(&d);
+            TRAY.with(|t| {
+                if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
+                    s.added = ok;
+                    s.sent = ok;
+                }
+            });
         }
         return LRESULT(0);
     }
@@ -275,14 +286,17 @@ pub fn create() -> Result<()> {
             icon_owned,
             pct,
             size,
-            sent: true,
+            added: false,
+            sent: false,
             shown: Tray {
                 lines: Vec::new(),
                 tooltip: "Headroom".to_string(),
             },
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
         };
-        add(&state);
+        let mut state = state;
+        state.added = add(&data(&state));
+        state.sent = state.added;
         TRAY.with(|t| *t.borrow_mut() = Some(state));
     }
     Ok(())
