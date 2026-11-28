@@ -518,7 +518,9 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      provider as the widget's details screen does: which PC fetched its values and how long ago, what went wrong and what to do,
      and every limit with its bar and its facts (the reset, the forecast, how sure it is and the worst case, the pace over the
      last 15 minutes, hour and day, and the recent use). It scrolls with the wheel or the keys. **Ctrl+Tab** moves between
-     the pages, as between tabs; **Esc** closes the window.
+     the pages, as between tabs; **Esc** closes the window. Known limits in this preview: screen readers read the list of pages
+     and the settings, but not yet the Overview's figures; and in a very short window (less than about 360 px of content
+     height after scaling, for example 1366×768 at 200%) the status line covers the lowest settings, such as **Save**.
    - On a screen less than 300 px high (after scaling), the card points to the tray menu instead of listing the limits that don't fit.
 5. **Settings** (**Settings…** in the tray menu, or the pages under **Settings** in Headroom's window) has four sections. Only
    **Connection** needs **Save**; the others take each change at once.
