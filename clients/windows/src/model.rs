@@ -1116,6 +1116,9 @@ pub struct Headline {
     pub text: String,
     pub pieces: Pieces,
     pub warn: bool,
+    /** What is left of it, 0 to 1 (for the tray icon; not part of the widget's answers) */
+    #[serde(skip)]
+    pub left: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1193,6 +1196,7 @@ pub fn notch_model(view: &View, now: f64, tz: &TimeZone) -> Vec<Cell> {
                     text: remaining_text(h),
                     pieces: pieces(h, now),
                     warn: time_line(h, now, tz).1,
+                    left: left_of(h),
                 }),
                 weekly: weekly.map(|w| Weekly {
                     pieces: pieces(w, now),
@@ -1230,6 +1234,27 @@ pub fn notch_model(view: &View, now: f64, tz: &TimeZone) -> Vec<Cell> {
             }
         })
         .collect()
+}
+
+/** What is left of a limit, 0 to 1 */
+fn left_of(s: &Shown) -> f64 {
+    if s.w.used_percent >= 100.0 || !s.remaining_percent.is_finite() {
+        return 0.0;
+    }
+    (s.remaining_percent / 100.0).clamp(0.0, 1.0)
+}
+
+/** The tray icon's ring: the mean, over the providers shown, of what is left of each one's ring limit (its shortest one, as
+ * the notch's ring shows); None when no provider has one */
+pub fn icon_level(cells: &[Cell]) -> Option<f64> {
+    let lefts: Vec<f64> = cells
+        .iter()
+        .filter_map(|c| c.headline.as_ref().map(|h| h.left))
+        .collect();
+    if lefts.is_empty() {
+        return None;
+    }
+    Some(lefts.iter().sum::<f64>() / lefts.len() as f64)
 }
 
 /** The tray's menu lines and its tooltip */
@@ -1392,6 +1417,37 @@ mod tests {
             let cells = notch_model(&view, parse_time(s["now"].as_str()), &tz);
             same(&serde_json::to_value(&cells).unwrap(), &s["cells"], "demo").unwrap();
         }
+    }
+
+    #[test]
+    fn the_tray_icon_shows_the_mean_of_what_is_left_of_each_ring() {
+        let fixture: Value = serde_json::from_str(include_str!("../tests/parity.json")).unwrap();
+        let tz = TimeZone::get(fixture["time_zone"].as_str().unwrap()).unwrap();
+        let three = fixture["views"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["name"] == "demo three")
+            .unwrap();
+        let now = parse_time(three["shown"][0]["now"].as_str());
+        let view = sanitize_view(&crate::demo::body(now)).unwrap();
+        let mut cells = notch_model(&view, now, &tz);
+        // Each ring's left, as its text says (whole percents)
+        let text_left = |c: &Cell| {
+            let t = &c.headline.as_ref().unwrap().text;
+            t.trim_end_matches('%').parse::<f64>().unwrap() / 100.0
+        };
+        assert!(cells.len() >= 2);
+        let mean = cells.iter().map(text_left).sum::<f64>() / cells.len() as f64;
+        assert!((icon_level(&cells).unwrap() - mean).abs() < 0.01);
+        // A provider without a ring (no data) is left out of the mean
+        let rest = cells.iter().skip(1).map(text_left).sum::<f64>() / (cells.len() - 1) as f64;
+        cells[0].headline = None;
+        assert!((icon_level(&cells).unwrap() - rest).abs() < 0.01);
+        // No ring at all: nothing to show (the icon keeps its usual look)
+        cells.iter_mut().for_each(|c| c.headline = None);
+        assert_eq!(icon_level(&cells), None);
+        assert_eq!(icon_level(&[]), None);
     }
 
     #[test]

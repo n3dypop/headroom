@@ -9,6 +9,7 @@ mod glass;
 mod model;
 mod notch;
 mod prefs;
+mod ringicon;
 mod schedule;
 mod screens;
 mod server;

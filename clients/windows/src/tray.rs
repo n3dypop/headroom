@@ -1,4 +1,5 @@
-//! The tray icon: its tooltip says what is left; its menu lists each provider, then Refresh now, Settings… and Quit.
+//! The tray icon: its ring shows what is left (the mean over the providers, see ringicon.rs), its tooltip says it per provider;
+//! its menu lists each provider, then Refresh now, Settings… and Quit.
 
 use crate::model::Tray;
 use std::cell::RefCell;
@@ -17,6 +18,8 @@ const ID_LINES: u32 = 200;
 struct State {
     hwnd: HWND,
     icon: HICON,
+    /** What the icon's ring shows, in whole percents */
+    pct: u32,
     shown: Tray,
     /** Sent when Explorer starts again: the icon must be added again */
     taskbar_created: u32,
@@ -59,13 +62,25 @@ fn add(s: &State) {
     }
 }
 
-/** Shows new lines and a new tooltip (only when they changed) */
-pub fn set(next: Tray) {
+/** Shows new lines, a new tooltip and what is left on the icon (only when they changed). `left`: 0 to 1, None for the icon's
+ * usual look */
+pub fn set(next: Tray, left: Option<f64>) {
+    let pct = crate::ringicon::percent(left);
     let update = TRAY.with(|t| {
         let mut t = t.try_borrow_mut().ok()?;
         let s = t.as_mut()?;
-        if s.shown == next {
+        if s.shown == next && s.pct == pct {
             return None;
+        }
+        if s.pct != pct {
+            // Kept as it was when a new one can't be made
+            if let Ok(icon) = crate::ringicon::make(icon_size(), pct) {
+                unsafe {
+                    let _ = DestroyIcon(s.icon);
+                }
+                s.icon = icon;
+                s.pct = pct;
+            }
         }
         s.shown = next;
         Some(data(s))
@@ -166,11 +181,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
 
-/** The tray icon, from the app's own icon (a PNG, which Windows takes as an icon image) */
+/** The tray's icon size */
+fn icon_size() -> i32 {
+    unsafe { GetSystemMetrics(SM_CXSMICON) }
+}
+
+/** The tray icon in its usual look: drawn, else the app's own (a PNG, which Windows takes as an icon image) */
 fn load_icon() -> Result<HICON> {
+    if let Ok(icon) = crate::ringicon::make(icon_size(), crate::ringicon::percent(None)) {
+        return Ok(icon);
+    }
     let png = include_bytes!("../icons/tray.png");
     unsafe {
-        let size = GetSystemMetrics(SM_CXSMICON);
+        let size = icon_size();
         CreateIconFromResourceEx(png, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR)
     }
 }
@@ -203,6 +226,7 @@ pub fn create() -> Result<()> {
         let state = State {
             hwnd,
             icon: load_icon()?,
+            pct: crate::ringicon::percent(None),
             shown: Tray {
                 lines: Vec::new(),
                 tooltip: "Headroom".to_string(),

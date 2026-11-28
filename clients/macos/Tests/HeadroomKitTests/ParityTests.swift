@@ -111,6 +111,28 @@ final class ParityTests: XCTestCase {
         }
     }
 
+    func testTheMenuBarIconShowsTheMeanOfWhatIsLeftOfEachRing() throws {
+        let f = try fixture()
+        let tz = try XCTUnwrap(TimeZone(identifier: try XCTUnwrap(f["time_zone"]?.string)))
+        let three = try XCTUnwrap(f["views"]?.array?.first { $0["name"]?.string == "demo three" })
+        let now = parseTimeForTest(three["shown"]?.array?.first?["now"]?.string, zone: tz)
+        let view = try XCTUnwrap(sanitizeView(demoBody(now)))
+        var cells = notchModel(view, now, tz)
+        // Each ring's left, as its text says (whole percents)
+        let textLeft = { (c: Cell) -> Double in Double(c.headline!.text.dropLast())! / 100 }
+        XCTAssertGreaterThanOrEqual(cells.count, 2)
+        let mean = cells.map(textLeft).reduce(0, +) / Double(cells.count)
+        XCTAssertEqual(try XCTUnwrap(iconLevel(cells)), mean, accuracy: 0.01)
+        // A provider without a ring (no data) is left out of the mean
+        let rest = cells.dropFirst().map(textLeft).reduce(0, +) / Double(cells.count - 1)
+        cells[0].headline = nil
+        XCTAssertEqual(try XCTUnwrap(iconLevel(cells)), rest, accuracy: 0.01)
+        // No ring at all: nothing to show (the icon keeps its usual look)
+        for i in cells.indices { cells[i].headline = nil }
+        XCTAssertNil(iconLevel(cells))
+        XCTAssertNil(iconLevel([]))
+    }
+
     func testSmallHelpers() {
         XCTAssertEqual(countdownText(30_000), "<1m")
         XCTAssertEqual(countdownText(45 * 60_000), "45m")
