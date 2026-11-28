@@ -742,9 +742,24 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 SetBkColor(dc, crate::details::colorref(c.field));
                 LRESULT(BRUSHES.with(Cell::get).1)
             }
-            // Moved to a screen of another scale: the suggested size, then the controls and fonts at the new DPI
+            // Moved to a screen of another scale: its own size at the new DPI (not the suggested one, which keeps a size cut to a
+            // smaller screen before), where Windows suggests it, cut to that screen's work area; then the controls and fonts
             WM_DPICHANGED => {
-                let r = fitted(*(lp.0 as *const RECT));
+                let dpi = ((wp.0 >> 16) & 0xffff) as u32;
+                let at = *(lp.0 as *const RECT);
+                let mut full = RECT {
+                    left: 0,
+                    top: 0,
+                    right: WIDTH * dpi as i32 / 96,
+                    bottom: HEIGHT * dpi as i32 / 96,
+                };
+                let _ = AdjustWindowRectExForDpi(&mut full, STYLE, false, WS_EX_CONTROLPARENT, dpi);
+                let r = fitted(RECT {
+                    left: at.left,
+                    top: at.top,
+                    right: at.left + full.right - full.left,
+                    bottom: at.top + full.bottom - full.top,
+                });
                 let _ = SetWindowPos(
                     hwnd,
                     None,
@@ -1117,6 +1132,16 @@ fn lay_out(dlg: HWND, dpi: u32) {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+        // The status line over what it may overlap in a very short window (its result stays readable)
+        let _ = SetWindowPos(
+            item(dlg, ID_STATUS),
+            Some(HWND_TOP),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
         for f in [old_body, old_head] {
             if f != 0 {
                 let _ = DeleteObject(HGDIOBJ(f as *mut _));
