@@ -8,7 +8,7 @@ use windows::Win32::System::Registry::*;
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("Headroom");
 
-/** Windows reads a Run value up to this many characters */
+/** Windows reads a Run value up to this many UTF-16 units */
 const MAX_RUN: usize = 260;
 
 /** The command the Run key gets: this program, quoted, kept running */
@@ -59,7 +59,7 @@ pub fn update() {
     let (Some(now), Some(earlier), Some(next)) = (value(), earlier_command(), command()) else {
         return;
     };
-    if now.eq_ignore_ascii_case(&earlier) && next.chars().count() < MAX_RUN {
+    if now.eq_ignore_ascii_case(&earlier) && next.encode_utf16().count() < MAX_RUN {
         let _ = set(true);
     }
 }
@@ -70,7 +70,7 @@ fn fitting(kept: Option<String>, plain: Option<String>) -> Option<String> {
     [kept, plain]
         .into_iter()
         .flatten()
-        .find(|c| c.chars().count() < MAX_RUN)
+        .find(|c| c.encode_utf16().count() < MAX_RUN)
 }
 
 /** Starts this program at sign-in, or stops doing so */
@@ -128,10 +128,15 @@ mod tests {
         let path = |n: usize| format!("\"C:\\{}\\h.exe\"", "a".repeat(n));
         let kept = |n: usize| format!("{} --keep-running", path(n));
         assert_eq!(fitting(Some(kept(10)), Some(path(10))), Some(kept(10)));
-        // 250 + the quotes, the folder and the name: the flag no longer fits, the path does
+        // 240 + the quotes, the drive and the name (251): the flag no longer fits, the path does
         let n = 240;
         assert!(kept(n).len() >= MAX_RUN && path(n).len() < MAX_RUN);
         assert_eq!(fitting(Some(kept(n)), Some(path(n))), Some(path(n)));
         assert_eq!(fitting(Some(kept(300)), Some(path(300))), None);
+        // Counted as Windows counts, in UTF-16 units: a character outside the BMP is two (131 characters, 251 units)
+        let wide = "\"C:\\".to_string() + &"😀".repeat(120) + "\\h.exe\"";
+        let wide_kept = format!("{wide} --keep-running");
+        assert!(wide_kept.chars().count() < MAX_RUN && wide_kept.encode_utf16().count() >= MAX_RUN);
+        assert_eq!(fitting(Some(wide_kept), Some(wide.clone())), Some(wide));
     }
 }
