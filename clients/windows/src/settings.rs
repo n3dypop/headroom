@@ -14,7 +14,7 @@ use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
+    EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -87,16 +87,23 @@ const STYLE: WINDOW_STYLE = WINDOW_STYLE(
 const OVERVIEW: usize = 0;
 const CONNECTION: usize = 1;
 const APPEARANCE: usize = 3;
-/** The sidebar's entries: name, page (None: a heading) and top, at 96 DPI */
-const NAV: [(&str, Option<usize>, i32); 6] = [
-    ("Overview", Some(OVERVIEW), 64),
-    ("Settings", None, 112),
-    ("Connection", Some(CONNECTION), 136),
-    ("Placement", Some(2), 170),
-    ("Appearance", Some(APPEARANCE), 204),
-    ("Behavior", Some(4), 238),
+/** The sidebar's entries, in a list box the keyboard and screen readers reach: name and page (None: a heading, not chosen) */
+const NAV: [(&str, Option<usize>); 6] = [
+    ("Overview", Some(OVERVIEW)),
+    ("Settings", None),
+    ("Connection", Some(CONNECTION)),
+    ("Placement", Some(2)),
+    ("Appearance", Some(APPEARANCE)),
+    ("Behavior", Some(4)),
 ];
-const NAV_H: i32 = 32;
+/** An entry's height, and where the list starts, at 96 DPI */
+const NAV_H: i32 = 34;
+const NAV_TOP: i32 = 60;
+const ID_NAV: i32 = 90;
+const LBS_NOTIFY: u32 = 0x1;
+const LBS_OWNERDRAWFIXED: u32 = 0x10;
+const LBS_HASSTRINGS: u32 = 0x40;
+const LBS_NOINTEGRALHEIGHT: u32 = 0x100;
 
 const SIZES: [(&str, Size); 3] = [
     ("Small", Size::Small),
@@ -129,7 +136,7 @@ thread_local! {
     static OVERVIEW_NOW: Cell<isize> = const { Cell::new(0) };
     static FONTS: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
     /** The window's background and the fields' (in the dark) */
-    static BRUSHES: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
+    static BRUSHES: Cell<(isize, isize, isize)> = const { Cell::new((0, 0, 0)) };
     static PAGE: Cell<usize> = const { Cell::new(0) };
     /** The screens' device names, in the order of the screen list ("" for automatic) */
     static SCREENS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -139,6 +146,8 @@ thread_local! {
     static LOADING: Cell<bool> = const { Cell::new(false) };
     /** The glass's choices apply (the Liquid Glass theme): else their labels are gray */
     static GLASS_ON: Cell<bool> = const { Cell::new(false) };
+    /** The entry chosen in the sidebar's list before (which way the keyboard moved, past the heading) */
+    static NAV_LAST: Cell<usize> = const { Cell::new(0) };
 }
 
 /** The window while it is open (the message loop hands it the keyboard: Tab, Enter, Esc) */
@@ -414,6 +423,20 @@ fn take_prefs(dlg: HWND, write: bool) {
 
 fn command(dlg: HWND, id: i32, code: u32) {
     match id {
+        ID_NAV if code == LBN_SELCHANGE => {
+            let at = send(dlg, ID_NAV, LB_GETCURSEL, 0, 0);
+            let pick = usize::try_from(at).ok().and_then(|i| {
+                // The heading: the entry after it, or before it when moving up
+                let up = NAV_LAST.with(Cell::get) > i;
+                NAV.get(i).and_then(|(_, p)| *p).or_else(|| {
+                    let j = if up { i.checked_sub(1)? } else { i + 1 };
+                    NAV.get(j).and_then(|(_, p)| *p)
+                })
+            });
+            if let Some(page) = pick {
+                show_page(dlg, page);
+            }
+        }
         // A checkbox's label: as a click on its box
         _ if id > LABEL && code == STN_CLICKED => {
             send(dlg, id - LABEL, BM_CLICK, 0, 0);
@@ -472,6 +495,13 @@ fn command(dlg: HWND, id: i32, code: u32) {
 /** Shows one page: the Overview, or a section's controls (and hides the others') */
 fn show_page(dlg: HWND, page: usize) {
     PAGE.with(|p| p.set(page));
+    if let Some(i) = NAV.iter().position(|(_, p)| *p == Some(page)) {
+        NAV_LAST.with(|n| n.set(i));
+        send(dlg, ID_NAV, LB_SETCURSEL, i, 0);
+        unsafe {
+            let _ = InvalidateRect(Some(item(dlg, ID_NAV)), None, true);
+        }
+    }
     let any_alt = ALT_HAS.with(Cell::get).contains(&true);
     for c in controls() {
         // The second-icon boxes only when there is a second icon to choose
@@ -527,13 +557,14 @@ fn apply_theme(dlg: HWND) {
                 None => SetWindowTheme(h, PCWSTR::null(), PCWSTR::null()),
             };
         }
-        let (old_bg, old_field) = BRUSHES.with(|b| {
+        let (old_bg, old_field, old_side) = BRUSHES.with(|b| {
             b.replace((
                 CreateSolidBrush(crate::details::colorref(c.bg)).0 as isize,
                 CreateSolidBrush(crate::details::colorref(c.field)).0 as isize,
+                CreateSolidBrush(crate::details::colorref(c.side)).0 as isize,
             ))
         });
-        for b in [old_bg, old_field] {
+        for b in [old_bg, old_field, old_side] {
             if b != 0 {
                 let _ = DeleteObject(HGDIOBJ(b as *mut _));
             }
@@ -555,8 +586,7 @@ fn paint_sidebar(dlg: HWND, dc: HDC) {
     let c = crate::details::colors();
     let dpi = unsafe { GetDpiForWindow(dlg) }.max(96) as i32;
     let s = |v: i32| v * dpi / 96;
-    let (body, head) = FONTS.with(Cell::get);
-    let page = PAGE.with(Cell::get);
+    let (_, head) = FONTS.with(Cell::get);
     unsafe {
         let mut r = RECT::default();
         let _ = GetClientRect(dlg, &mut r);
@@ -599,45 +629,64 @@ fn paint_sidebar(dlg: HWND, dc: HDC) {
             head,
             c.ink,
         );
-        for (name, p, top) in NAV {
-            let row = RECT {
-                left: s(10),
-                top: s(top),
-                right: s(SIDE - 10),
-                bottom: s(top + NAV_H),
-            };
-            match p {
-                Some(p) => {
-                    if p == page {
-                        let sel = CreateSolidBrush(crate::details::colorref(c.selected));
-                        let pen = SelectObject(dc, GetStockObject(NULL_PEN));
-                        let old = SelectObject(dc, sel.into());
-                        let _ =
-                            RoundRect(dc, row.left, row.top, row.right, row.bottom, s(10), s(10));
-                        SelectObject(dc, old);
-                        SelectObject(dc, pen);
-                        let _ = DeleteObject(sel.into());
-                    }
-                    text(
-                        name,
-                        RECT {
-                            left: row.left + s(12),
-                            ..row
-                        },
-                        if p == page { head } else { body },
-                        c.ink,
-                    );
-                }
-                None => text(
-                    name,
-                    RECT {
-                        left: row.left + s(12),
-                        ..row
-                    },
-                    body,
-                    c.sub,
-                ),
-            }
+    }
+}
+
+/** One entry of the sidebar's list: the chosen page marked, the heading gray, a focus mark when the list has the keyboard */
+fn draw_nav(dis: &DRAWITEMSTRUCT) {
+    let Some((name, page)) = NAV.get(dis.itemID as usize).copied() else {
+        return;
+    };
+    let c = crate::details::colors();
+    let dpi = unsafe { GetDpiForWindow(dis.hwndItem) }.max(96) as i32;
+    let s = |v: i32| v * dpi / 96;
+    let (body, head) = FONTS.with(Cell::get);
+    let now = PAGE.with(Cell::get);
+    let dc = dis.hDC;
+    let r = dis.rcItem;
+    unsafe {
+        let side = CreateSolidBrush(crate::details::colorref(c.side));
+        FillRect(dc, &r, side);
+        let _ = DeleteObject(side.into());
+        let chosen = page == Some(now);
+        if chosen {
+            let sel = CreateSolidBrush(crate::details::colorref(c.selected));
+            let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+            let old = SelectObject(dc, sel.into());
+            let _ = RoundRect(
+                dc,
+                r.left,
+                r.top + s(1),
+                r.right,
+                r.bottom - s(1),
+                s(10),
+                s(10),
+            );
+            SelectObject(dc, old);
+            SelectObject(dc, pen);
+            let _ = DeleteObject(sel.into());
+        }
+        SetBkMode(dc, TRANSPARENT);
+        let font = if chosen { head } else { body };
+        let old = SelectObject(dc, HGDIOBJ(font as *mut _));
+        SetTextColor(
+            dc,
+            crate::details::colorref(if page.is_some() { c.ink } else { c.sub }),
+        );
+        let mut t: Vec<u16> = name.encode_utf16().collect();
+        let mut tr = RECT {
+            left: r.left + s(12),
+            ..r
+        };
+        DrawTextW(
+            dc,
+            &mut t,
+            &mut tr,
+            DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+        );
+        SelectObject(dc, old);
+        if (dis.itemState.0 & ODS_FOCUS.0) != 0 && GetFocus() == dis.hwndItem {
+            let _ = DrawFocusRect(dc, &r);
         }
     }
 }
@@ -668,20 +717,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
-            // A click in the sidebar opens that page
-            WM_LBUTTONDOWN => {
-                let dpi = GetDpiForWindow(hwnd).max(96) as i32;
-                let x = (lp.0 & 0xffff) as u16 as i16 as i32 * 96 / dpi;
-                let y = ((lp.0 >> 16) & 0xffff) as u16 as i16 as i32 * 96 / dpi;
-                if x < SIDE {
-                    let hit = NAV
-                        .iter()
-                        .find_map(|(_, p, top)| p.filter(|_| y >= *top && y < top + NAV_H));
-                    if let Some(page) = hit {
-                        show_page(hwnd, page);
-                    }
-                }
-                LRESULT(0)
+            // The sidebar's list: its entries drawn here, a choice opens that page (the heading passes to the entry after it)
+            WM_MEASUREITEM if wp.0 as i32 == ID_NAV => {
+                let m = &mut *(lp.0 as *mut MEASUREITEMSTRUCT);
+                m.itemHeight = (NAV_H * GetDpiForWindow(hwnd).max(96) as i32 / 96) as u32;
+                LRESULT(1)
+            }
+            WM_DRAWITEM if wp.0 as i32 == ID_NAV => {
+                draw_nav(&*(lp.0 as *const DRAWITEMSTRUCT));
+                LRESULT(1)
             }
             // The position slider: shown as it moves, saved when it is let go
             WM_HSCROLL => {
@@ -735,6 +779,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
             }
             // The fields and the lists in the dark
+            // The sidebar's list, in the sidebar's colour
+            WM_CTLCOLORLISTBOX if HWND(lp.0 as *mut _) == item(hwnd, ID_NAV) => {
+                LRESULT(BRUSHES.with(Cell::get).2)
+            }
             WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if crate::details::dark() => {
                 let c = crate::details::colors();
                 let dc = HDC(wp.0 as *mut _);
@@ -792,8 +840,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 HWND_NOW.with(|h| h.set(0));
                 OVERVIEW_NOW.with(|h| h.set(0));
                 let (a, b) = FONTS.with(Cell::take);
-                let (c, d) = BRUSHES.with(Cell::take);
-                for f in [a, b, c, d] {
+                let (c, d, e) = BRUSHES.with(Cell::take);
+                for f in [a, b, c, d, e] {
                     if f != 0 {
                         let _ = DeleteObject(HGDIOBJ(f as *mut _));
                     }
@@ -890,7 +938,7 @@ pub fn key(msg: &MSG) -> bool {
         k if k == VK_PRIOR.0 => -1,
         _ => return false,
     };
-    let pages: Vec<usize> = NAV.iter().filter_map(|(_, p, _)| *p).collect();
+    let pages: Vec<usize> = NAV.iter().filter_map(|(_, p)| *p).collect();
     let now = PAGE.with(Cell::get);
     let at = pages.iter().position(|p| *p == now).unwrap_or(0) as isize;
     let next = pages[(at + step).rem_euclid(pages.len() as isize) as usize];
@@ -1136,6 +1184,29 @@ fn lay_out(dlg: HWND, dpi: u32) {
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
+        // The sidebar's list, under Headroom's name
+        let nav = item(dlg, ID_NAV);
+        let _ = SetWindowPos(
+            nav,
+            None,
+            s(10),
+            s(NAV_TOP),
+            s(SIDE - 20),
+            s(NAV_H) * NAV.len() as i32 + s(4),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        SendMessageW(
+            nav,
+            WM_SETFONT,
+            Some(WPARAM(body.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        SendMessageW(
+            nav,
+            LB_SETITEMHEIGHT,
+            Some(WPARAM(0)),
+            Some(LPARAM(s(NAV_H) as isize)),
+        );
         // The status line over what it may overlap in a very short window (its result stays readable)
         let _ = SetWindowPos(
             item(dlg, ID_STATUS),
@@ -1218,6 +1289,35 @@ fn build(page: usize) -> Result<()> {
         if now != dpi {
             dpi = now;
             place(dpi);
+        }
+        {
+            let nav = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("LISTBOX"),
+                w!("Pages"),
+                WINDOW_STYLE(
+                    LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+                ) | WS_CHILD
+                    | WS_VISIBLE
+                    | WS_TABSTOP,
+                0,
+                0,
+                0,
+                0,
+                Some(dlg),
+                Some(HMENU(ID_NAV as isize as *mut _)),
+                Some(hinst.into()),
+                None,
+            )?;
+            for (name, _) in NAV {
+                let t = wide(name);
+                SendMessageW(
+                    nav,
+                    LB_ADDSTRING,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(t.as_ptr() as isize)),
+                );
+            }
         }
         for c in controls() {
             let create = |text: &str, class: &str, style: u32, id: i32| {
