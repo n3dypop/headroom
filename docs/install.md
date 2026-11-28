@@ -512,10 +512,16 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
    - Click a ring to read the server now. It reads at most once every 5 minutes, and waits longer after failures.
    - The tray icon's ring shows what is left on average: for each provider, the same limit as its notch ring (the 5-hour
      one, else the weekly one), then the mean of those, leaving out providers whose values are old.
-     Its tooltip gives each provider's figure; its menu lists each provider and has **Refresh now**, **Settings…** and
-     **Quit Headroom**.
+     Its tooltip gives each provider's figure. A click on it opens **Headroom's window** (below); its menu (the other button)
+     lists each provider and has **Open Headroom**, **Refresh now**, **Settings…** and **Quit Headroom**.
+   - **Headroom's window** has a list of pages on its left: **Overview**, then the settings. The **Overview** shows each
+     provider as the widget's details screen does: which PC fetched its values and how long ago, what went wrong and what to do,
+     and every limit with its bar and its facts (the reset, the forecast, how sure it is and the worst case, the pace over the
+     last 15 minutes, hour and day, and the recent use). It scrolls with the wheel or the keys. **Ctrl+Tab** moves between
+     the pages, as between tabs; **Esc** closes the window.
    - On a screen less than 300 px high (after scaling), the card points to the tray menu instead of listing the limits that don't fit.
-5. **Settings** (from the tray menu) has four tabs. Only **Connection** needs **Save**; the other tabs take each change at once.
+5. **Settings** (**Settings…** in the tray menu, or the pages under **Settings** in Headroom's window) has four sections. Only
+   **Connection** needs **Save**; the others take each change at once.
    - **Connection:** the Worker URL, the read token, and the sample data.
    - **Placement:** the screen (automatic is the one furthest right), the position along the edge, and the size.
    - **Appearance:** the theme (as Windows' apps are, dark, light, or **Liquid Glass**) and the animations. Liquid Glass blurs and
@@ -574,9 +580,10 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
    terminal instead (its messages show there), run `./HeadroomBar --foreground`.
 4. **Use it** as on Windows (section 6, step 4): the nub at the right edge opens the notch, a ring shows its card, a click reads the
    server (at most once every 5 minutes), the menu bar item's ring shows what is left on average, as the tray icon does, and
-   its menu lists each provider with **Refresh now**, **Settings…** and **Quit Headroom**. On a trackpad, the card's rows scroll
-   when they don't fit.
-5. **Settings** has the same four tabs as on Windows (section 6, step 5). On macOS 26 and later, **Liquid Glass** is the system's
+   its menu lists each provider with **Open Headroom**, **Refresh now**, **Settings…** and **Quit Headroom**. On a trackpad, the
+   card's rows scroll when they don't fit. **Open Headroom** opens the same window as on Windows (its pages in a list on the left;
+   **Ctrl+Tab**, or **Cmd+]** and **Cmd+[**, move between them).
+5. **Settings** has the same four sections as on Windows (section 6, step 5). On macOS 26 and later, **Liquid Glass** is the system's
    own glass (on earlier versions, its translucent material), so nothing is read from the screen; **Start Headroom when you log in**
    adds a `com.headroom.desktop.plist` to `~/Library/LaunchAgents/`, used from the next login. Started that way, it is kept
    running: if it ends abnormally, macOS starts it again (at most once a minute). **Quit Headroom** ends it for the session.
