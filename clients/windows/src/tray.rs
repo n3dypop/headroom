@@ -64,9 +64,10 @@ fn data(s: &State) -> NOTIFYICONDATAW {
     d
 }
 
-/** Adds the icon to the tray; whether the shell took it */
+/** Adds the icon to the tray; whether the shell has it now. Adding fails when it is there already (Windows also says the
+ * taskbar was made again after a DPI change, with the icon still in it): then it is changed in place */
 fn add(d: &NOTIFYICONDATAW) -> bool {
-    unsafe { Shell_NotifyIconW(NIM_ADD, d) }.as_bool()
+    unsafe { Shell_NotifyIconW(NIM_ADD, d).as_bool() || Shell_NotifyIconW(NIM_MODIFY, d).as_bool() }
 }
 
 /** Shows new lines, a new tooltip and what is left on the icon (only when they changed). `left`: 0 to 1, None for the icon's
