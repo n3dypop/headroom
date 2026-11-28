@@ -525,6 +525,9 @@ fn main() -> windows::core::Result<()> {
         let mut msg = MSG::default();
         // 0 is WM_QUIT, -1 a failure: both end the loop
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if settings::key(&msg) {
+                continue;
+            }
             if let Some(h) = settings::hwnd() {
                 if IsDialogMessageW(h, &msg).as_bool() {
                     continue;

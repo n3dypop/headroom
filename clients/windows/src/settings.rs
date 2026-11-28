@@ -13,7 +13,9 @@ use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_NEXT, VK_PRIOR, VK_SHIFT, VK_TAB,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /** The trackbar's position, and centred or right-aligned static text (not in the bindings' features used here) */
@@ -407,7 +409,7 @@ fn take_prefs(dlg: HWND, write: bool) {
     }
     // The theme, or the icons, may have changed
     apply_theme(dlg);
-    crate::details::changed();
+    crate::details::restyled();
 }
 
 fn command(dlg: HWND, id: i32, code: u32) {
@@ -483,6 +485,7 @@ fn show_page(dlg: HWND, page: usize) {
         unsafe {
             let _ = ShowWindow(o, if page == OVERVIEW { SW_SHOW } else { SW_HIDE });
         }
+        crate::details::shown(o, page == OVERVIEW);
     }
     set_text(
         dlg,
@@ -514,8 +517,8 @@ fn apply_theme(dlg: HWND) {
         for ctl in controls() {
             let look = match (dark, ctl.class) {
                 (false, _) => None,
-                (true, c) if c == w!("EDIT") || c == w!("COMBOBOX") => Some(w!("DarkMode_CFD")),
-                (true, c) if c == w!("BUTTON") => Some(w!("DarkMode_Explorer")),
+                (true, "EDIT" | "COMBOBOX") => Some(w!("DarkMode_CFD")),
+                (true, "BUTTON") => Some(w!("DarkMode_Explorer")),
                 _ => None,
             };
             let h = item(dlg, ctl.id);
@@ -698,7 +701,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             // Windows' apps turned light or dark: the window follows when its theme is System
             WM_SETTINGCHANGE => {
                 apply_theme(hwnd);
-                crate::details::changed();
+                crate::details::restyled();
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             // Labels and checkboxes on the window's background, in its colours
@@ -816,6 +819,33 @@ fn fonts(dpi: u32) -> (HFONT, HFONT) {
     }
 }
 
+/** Ctrl+Tab and Ctrl+Page Down go to the next page, with Shift or Page Up the one before, as between tabs: whether the key was
+ * one of those, for Headroom's window */
+pub fn key(msg: &MSG) -> bool {
+    let Some(dlg) = hwnd() else { return false };
+    if msg.message != WM_KEYDOWN || !unsafe { IsChild(dlg, msg.hwnd).as_bool() || msg.hwnd == dlg }
+    {
+        return false;
+    }
+    let down = |k: u16| unsafe { GetKeyState(k as i32) } < 0;
+    let key = (msg.wParam.0 & 0xffff) as u16;
+    if !down(VK_CONTROL.0) {
+        return false;
+    }
+    let step: isize = match key {
+        k if k == VK_TAB.0 && down(VK_SHIFT.0) => -1,
+        k if k == VK_TAB.0 || k == VK_NEXT.0 => 1,
+        k if k == VK_PRIOR.0 => -1,
+        _ => return false,
+    };
+    let pages: Vec<usize> = NAV.iter().filter_map(|(_, p, _)| *p).collect();
+    let now = PAGE.with(Cell::get);
+    let at = pages.iter().position(|p| *p == now).unwrap_or(0) as isize;
+    let next = pages[(at + step).rem_euclid(pages.len() as isize) as usize];
+    show_page(dlg, next);
+    true
+}
+
 /** Opens Headroom's window at a page (or brings it to the front there) */
 fn open_at(page: usize) {
     if let Some(h) = hwnd() {
@@ -849,7 +879,7 @@ pub fn open_overview() {
 /** One control of the window: its class, text, style, id, place (at 96 DPI), section (None: every section) and whether it heads
  * a choice (bold). A checkbox's text goes in a label of its own beside the box */
 struct Control {
-    class: PCWSTR,
+    class: &'static str,
     text: &'static str,
     style: u32,
     id: i32,
@@ -880,25 +910,18 @@ fn controls() -> Vec<Control> {
     };
     let head = |text, id, rect, page| Control {
         head: true,
-        ..c(w!("STATIC"), text, 0, id, rect, page)
+        ..c("STATIC", text, 0, id, rect, page)
     };
-    let label = |text, id, rect, page| c(w!("STATIC"), text, 0, id, rect, page);
+    let label = |text, id, rect, page| c("STATIC", text, 0, id, rect, page);
     let check = |text, id, rect, page| Control {
         checkbox: true,
-        ..c(
-            w!("BUTTON"),
-            text,
-            BS_AUTOCHECKBOX as u32 | tab,
-            id,
-            rect,
-            page,
-        )
+        ..c("BUTTON", text, BS_AUTOCHECKBOX as u32 | tab, id, rect, page)
     };
     vec![
         // Connection
         label(LEAD, ID_LEAD, (X, 28, CW, 36), 1),
         head("Server", ID_URL_LABEL, (X, 78, CW, 18), 1),
-        c(w!("EDIT"), "", ES_AUTOHSCROLL as u32 | tab, ID_URL, (X, 98, CW, 24), 1),
+        c("EDIT", "", ES_AUTOHSCROLL as u32 | tab, ID_URL, (X, 98, CW, 24), 1),
         label(
             "The https:// address of your Worker, with the host name only.",
             ID_URL_HINT,
@@ -907,7 +930,7 @@ fn controls() -> Vec<Control> {
         ),
         head("Read token", ID_TOKEN_LABEL, (X, 156, CW, 18), 1),
         c(
-            w!("EDIT"),
+            "EDIT",
             "",
             (ES_AUTOHSCROLL | ES_PASSWORD) as u32 | tab,
             ID_TOKEN,
@@ -916,9 +939,9 @@ fn controls() -> Vec<Control> {
         ),
         label("", ID_TOKEN_HINT, (X, 204, CW, 34), 1),
         check("Show sample data instead of the server", ID_DEMO, (X, 246, CW, 22), 1),
-        c(w!("BUTTON"), "Save", BS_DEFPUSHBUTTON as u32 | tab, ID_SAVE, (X, 286, 96, 28), 1),
+        c("BUTTON", "Save", BS_DEFPUSHBUTTON as u32 | tab, ID_SAVE, (X, 286, 96, 28), 1),
         c(
-            w!("BUTTON"),
+            "BUTTON",
             "Remove token",
             BS_PUSHBUTTON as u32 | tab,
             ID_REMOVE,
@@ -927,7 +950,7 @@ fn controls() -> Vec<Control> {
         ),
         // Placement
         head("Screen", ID_SCREEN_LABEL, (X, 32, CW, 18), 2),
-        c(w!("COMBOBOX"), "", list, ID_SCREEN, (X, 52, CW, 240), 2),
+        c("COMBOBOX", "", list, ID_SCREEN, (X, 52, CW, 240), 2),
         label(
             "On the automatic one the pointer stops at the notch's edge, as no screen is right of it.",
             ID_SCREEN_HINT,
@@ -936,7 +959,7 @@ fn controls() -> Vec<Control> {
         ),
         head("Position on the edge", ID_POS_LABEL, (X, 126, CW, 18), 2),
         c(
-            w!("msctls_trackbar32"),
+            "msctls_trackbar32",
             "",
             (TBS_HORZ | TBS_AUTOTICKS) | tab,
             ID_POS,
@@ -953,15 +976,15 @@ fn controls() -> Vec<Control> {
             ..label("Bottom", ID_POS_BOTTOM, (X + CW - 80, 180, 80, 18), 2)
         },
         head("Size", ID_SIZE_LABEL, (X, 216, CW, 18), 2),
-        c(w!("COMBOBOX"), "", list, ID_SIZE, (X, 236, 200, 200), 2),
+        c("COMBOBOX", "", list, ID_SIZE, (X, 236, 200, 200), 2),
         // Appearance
         head("Theme", ID_THEME_LABEL, (X, 32, CW, 18), 3),
-        c(w!("COMBOBOX"), "", list, ID_THEME, (X, 52, 280, 200), 3),
+        c("COMBOBOX", "", list, ID_THEME, (X, 52, 280, 200), 3),
         head("Liquid Glass", ID_GLASS_LABEL, (X, 98, CW, 18), 3),
         check("Blur and bend what is behind it", ID_BACKDROP, (X, 120, CW, 22), 3),
         label(BACKDROP_HINT, ID_BACKDROP_HINT, (X + 24, 144, CW - 24, 52), 3),
         label("Tint", ID_TINT_LABEL, (X, 206, 60, 18), 3),
-        c(w!("COMBOBOX"), "", list, ID_TINT, (X + 64, 202, 160, 200), 3),
+        c("COMBOBOX", "", list, ID_TINT, (X + 64, 202, 160, 200), 3),
         check(
             "Animations (opening, folding and moving the card)",
             ID_MOTION,
@@ -975,9 +998,9 @@ fn controls() -> Vec<Control> {
         check(ALT_NAMES[2], ID_ALT[2], (X + 260, 348, 120, 22), 3),
         // Behavior
         head("Open the notch", ID_OPEN_LABEL, (X, 32, CW, 18), 4),
-        c(w!("COMBOBOX"), "", list, ID_OPEN, (X, 52, 300, 200), 4),
+        c("COMBOBOX", "", list, ID_OPEN, (X, 52, 300, 200), 4),
         head("Fold it after the pointer leaves", ID_FOLD_LABEL, (X, 94, CW, 18), 4),
-        c(w!("COMBOBOX"), "", list, ID_FOLD, (X, 114, 300, 200), 4),
+        c("COMBOBOX", "", list, ID_FOLD, (X, 114, 300, 200), 4),
         check(
             "Hide it while a full-screen app (a game, a video) is in front",
             ID_FULL,
@@ -1022,16 +1045,24 @@ fn lay_out(dlg: HWND, dpi: u32) {
                 Some(LPARAM(1)),
             );
         };
+        let mut client = RECT::default();
+        let _ = GetClientRect(dlg, &mut client);
+        let bottom = client.bottom * 96 / dpi as i32;
         for c in controls() {
-            let (x, y, cw, ch) = c.rect;
+            let (x, mut y, cw, ch) = c.rect;
+            // The status line at the bottom, however tall the window could be
+            if c.id == ID_STATUS {
+                y = (bottom - 52).max(400);
+            }
             let font = if c.head { head } else { body };
             if c.checkbox {
-                place(item(dlg, c.id), x, y, 20, ch, font);
+                // The box only (its own text, kept as its name for screen readers, is cut off), then the label beside it
+                place(item(dlg, c.id), x, y, 16, ch, font);
                 place(
                     item(dlg, c.id + LABEL),
-                    x + 24,
+                    x + 22,
                     y + 2,
-                    cw - 24,
+                    cw - 22,
                     ch - 2,
                     font,
                 );
@@ -1105,7 +1136,9 @@ fn build(page: usize) -> Result<()> {
                 bottom: HEIGHT * dpi as i32 / 96,
             };
             let _ = AdjustWindowRectExForDpi(&mut r, STYLE, false, WS_EX_CONTROLPARENT, dpi);
-            let (w, h) = (r.right - r.left, r.bottom - r.top);
+            // No larger than the work area (a high scale on a small screen): the Overview scrolls, the settings fit
+            let w = (r.right - r.left).min(area.right - area.left);
+            let h = (r.bottom - r.top).min(area.bottom - area.top);
             let _ = SetWindowPos(
                 dlg,
                 None,
@@ -1124,16 +1157,17 @@ fn build(page: usize) -> Result<()> {
             place(dpi);
         }
         for c in controls() {
-            let create = |text: &str, class: PCWSTR, style: u32, id: i32| {
+            let create = |text: &str, class: &str, style: u32, id: i32| {
                 let t = wide(text);
-                let ex = if class == w!("EDIT") {
+                let class_name = wide(class);
+                let ex = if class == "EDIT" {
                     WS_EX_CLIENTEDGE
                 } else {
                     WINDOW_EX_STYLE(0)
                 };
                 let _ = CreateWindowExW(
                     ex,
-                    class,
+                    PCWSTR(class_name.as_ptr()),
                     PCWSTR(t.as_ptr()),
                     WINDOW_STYLE(style) | WS_CHILD,
                     0,
@@ -1147,8 +1181,8 @@ fn build(page: usize) -> Result<()> {
                 );
             };
             if c.checkbox {
-                create("", c.class, c.style, c.id);
-                create(c.text, w!("STATIC"), SS_NOTIFY, c.id + LABEL);
+                create(c.text, c.class, c.style, c.id);
+                create(c.text, "STATIC", SS_NOTIFY, c.id + LABEL);
             } else {
                 create(c.text, c.class, c.style, c.id);
             }

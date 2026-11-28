@@ -1,6 +1,7 @@
 //! The Overview in Headroom's window: each provider with every limit and its facts, as the widget's details screen shows them
-//! (model::detail_model). A child window drawn with Direct2D, scrolled with the wheel and its scroll bar; drawn again when the
-//! values change and every 30 seconds (the ages and times move on).
+//! (model::detail_model). A child window drawn with Direct2D (by the CPU), scrolled with the wheel, the keys and its scroll bar;
+//! drawn again when the values change and, while shown, every 30 seconds (the ages and times move on). What it draws with is made
+//! when it is first shown and goes with the window.
 
 use crate::gfx::{color, pt, rect, Gfx};
 use crate::model::{self, DetailLimit, DetailProvider, Pieces, Tile};
@@ -14,6 +15,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{SetScrollInfo, SetWindowTheme};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SetFocus, VK_DOWN, VK_END, VK_HOME, VK_NEXT, VK_PRIOR, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /** The window's colours */
@@ -631,6 +635,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     unsafe {
         match msg {
             WM_PAINT => {
+                // Made when first drawn (the window may be opened at a settings page and never show the Overview)
+                OVERVIEW.with(|o| {
+                    if let Ok(mut o) = o.try_borrow_mut() {
+                        if o.is_none() {
+                            *o = Overview::new(hwnd).ok();
+                        }
+                    }
+                });
                 if with(Overview::paint).is_none() {
                     let mut ps = PAINTSTRUCT::default();
                     BeginPaint(hwnd, &mut ps);
@@ -674,6 +686,29 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 });
                 LRESULT(0)
             }
+            // The arrows, Page Up and Down, Home and End scroll it (the dialog keys pass the rest on)
+            WM_GETDLGCODE => LRESULT(DLGC_WANTARROWS as isize),
+            WM_LBUTTONDOWN => {
+                let _ = SetFocus(Some(hwnd));
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let key = (wp.0 & 0xffff) as u16;
+                with(|o| {
+                    let (_, view_h) = o.size();
+                    let to = match key {
+                        k if k == VK_UP.0 => o.scroll - 40.0,
+                        k if k == VK_DOWN.0 => o.scroll + 40.0,
+                        k if k == VK_PRIOR.0 => o.scroll - view_h * 0.9,
+                        k if k == VK_NEXT.0 => o.scroll + view_h * 0.9,
+                        k if k == VK_HOME.0 => 0.0,
+                        k if k == VK_END.0 => o.height,
+                        _ => o.scroll,
+                    };
+                    o.scroll_to(to);
+                });
+                LRESULT(0)
+            }
             WM_TIMER if wp.0 == T_AGES => {
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
@@ -708,7 +743,7 @@ pub fn create(parent: HWND) -> Result<HWND> {
             WINDOW_EX_STYLE(0),
             class,
             w!("Overview"),
-            WS_CHILD | WS_VSCROLL | WS_CLIPSIBLINGS,
+            WS_CHILD | WS_VSCROLL | WS_CLIPSIBLINGS | WS_TABSTOP,
             0,
             0,
             0,
@@ -718,9 +753,6 @@ pub fn create(parent: HWND) -> Result<HWND> {
             Some(hinst.into()),
             None,
         )?;
-        let overview = Overview::new(hwnd)?;
-        OVERVIEW.with(|o| *o.borrow_mut() = Some(overview));
-        SetTimer(Some(hwnd), T_AGES, 30_000, None);
         set_theme(hwnd);
         Ok(hwnd)
     }
@@ -737,8 +769,26 @@ pub fn set_theme(hwnd: HWND) {
     }
 }
 
-/** The values (or the icons, the theme) changed: drawn again, when it is open */
+/** Shown or hidden: the 30-second redraw runs only while it is shown */
+pub fn shown(hwnd: HWND, on: bool) {
+    unsafe {
+        if on {
+            SetTimer(Some(hwnd), T_AGES, 30_000, None);
+        } else {
+            let _ = KillTimer(Some(hwnd), T_AGES);
+        }
+    }
+}
+
+/** The values changed: drawn again, when it is open */
 pub fn changed() {
+    with(|o| unsafe {
+        let _ = InvalidateRect(Some(o.hwnd), None, false);
+    });
+}
+
+/** The icons (the choice, the files) or the theme may have changed: the icons read again, and drawn again */
+pub fn restyled() {
     with(|o| {
         o.icons_stale = true;
         unsafe {
