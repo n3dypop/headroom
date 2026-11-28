@@ -70,8 +70,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         w.onClosed = { [weak self, weak w] in
             guard let self, let w, self.window === w else { return }
             self.window = nil
-            // What the window took goes back to the system once AppKit has let go of it
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { _ = malloc_zone_pressure_relief(nil, 0) }
         }
         window = w
         w.show(page)

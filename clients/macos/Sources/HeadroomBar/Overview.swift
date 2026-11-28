@@ -77,12 +77,56 @@ private func measure(_ s: String, _ font: NSFont, _ color: NSColor, _ width: CGF
     return (a, CGSize(width: ceil(r.width), height: ceil(r.height)))
 }
 
+/** A card for VoiceOver: where it is, what it reads, and its limits */
+private struct AxItem {
+    var rect: CGRect
+    var label: String
+    var limits: [(CGRect, String)]
+}
+
+/** A part of the Overview as VoiceOver reads it, where it is drawn now */
+private final class AxBox: NSAccessibilityElement {
+    private weak var view: NSView?
+    private let rect: CGRect
+
+    init(_ view: NSView, _ rect: CGRect, role: NSAccessibility.Role, text: String, parent: Any) {
+        self.view = view
+        self.rect = rect
+        super.init()
+        setAccessibilityRole(role)
+        if role == .staticText {
+            setAccessibilityValue(text)
+        } else {
+            setAccessibilityLabel(text)
+        }
+        setAccessibilityParent(parent)
+    }
+
+    override func isAccessibilityElement() -> Bool { true }
+
+    override func accessibilityFrame() -> NSRect {
+        guard let v = view, let w = v.window else { return .zero }
+        return w.convertToScreen(v.convert(rect, to: nil))
+    }
+}
+
+/** A text without the symbol it starts with (↻, ⚠, ✓, …): those aren't read well */
+private func spoken(_ s: String) -> String {
+    let start = s.unicodeScalars.firstIndex { CharacterSet.alphanumerics.contains($0) || $0 == "+" || $0 == "≈" } ?? s.unicodeScalars.endIndex
+    return String(s.unicodeScalars[start...])
+}
+
 final class OverviewView: NSView {
     private let app: AppState
     /** The icon drawn for a provider (nil: a dot in its color) */
     var icon: (String) -> NSImage? = { _ in nil }
     private var ops: [Op] = []
     private var height: CGFloat = 0
+    /** What VoiceOver reads: the line on the right of the heading, then each provider's card with its limits in it */
+    private var axFooter: (CGRect, String)?
+    private var axItems: [AxItem] = []
+    /** The elements made from them, when accessibility asks (none otherwise) */
+    private var axCache: [Any]?
 
     init(app: AppState) {
         self.app = app
@@ -145,10 +189,12 @@ final class OverviewView: NSView {
         }
         let details = view.map { detailModel($0, now, TimeZone.current) } ?? []
         var out: [Op] = []
+        var items: [AxItem] = []
         var y: CGFloat = 22
         // The heading, and where the values come from on its right
         let (fl, fs) = measure(footer, Fonts.caption, warn ? c.warn : c.sub, w - 2 * PAD)
         out.append(.text(fl, CGRect(x: w - PAD - fs.width, y: y + 9, width: fs.width, height: fs.height)))
+        axFooter = footer.isEmpty ? nil : (CGRect(x: w - PAD - fs.width, y: y + 9, width: fs.width, height: fs.height), spoken(footer))
         let (tl, ts) = measure("Overview", Fonts.title, c.ink, max(1, w - 2 * PAD - fs.width - 12))
         out.append(.text(tl, CGRect(origin: CGPoint(x: PAD, y: y), size: ts)))
         y += 46
@@ -156,17 +202,22 @@ final class OverviewView: NSView {
             let note = mode == .setup ? "Set your server and read token under Connection." : "Nothing to show yet."
             let (nl, ns) = measure(note, Fonts.body, c.sub, w - 2 * PAD)
             out.append(.text(nl, CGRect(origin: CGPoint(x: PAD, y: y), size: ns)))
+            items.append(AxItem(rect: CGRect(origin: CGPoint(x: PAD, y: y), size: ns), label: note, limits: []))
             y += ns.height
         }
         for d in details {
             let cw = w - 2 * PAD
             var inner: [Op] = []
-            let h = section(d, PAD, y, cw, c, &inner)
+            var limits: [(CGRect, String)] = []
+            let h = section(d, PAD, y, cw, c, &inner, &limits)
             out.append(.fill(CGRect(x: PAD, y: y, width: cw, height: h), 12, c.card))
             out += inner
+            items.append(AxItem(rect: CGRect(x: PAD, y: y, width: cw, height: h), label: sectionLabel(d), limits: limits))
             y += h + GAP
         }
         ops = out
+        axItems = items
+        axCache = nil
         height = y + 16
         let fullHeight = max(height, clip.bounds.height)
         if frame.width != w || frame.height != fullHeight {
@@ -187,7 +238,8 @@ final class OverviewView: NSView {
     private var again = false
 
     /** A provider's card: its header, then why it shows nothing or what went wrong, then each limit. Its height */
-    private func section(_ d: DetailProvider, _ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ c: WindowColors, _ out: inout [Op]) -> CGFloat {
+    private func section(_ d: DetailProvider, _ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ c: WindowColors, _ out: inout [Op],
+                         _ ax: inout [(CGRect, String)]) -> CGFloat {
         let (ix, iw) = (x + CARD_PAD, w - 2 * CARD_PAD)
         var y = top + CARD_PAD
         // Header: the icon, the name in the provider's color, the plan; on the right which PC fetched, how long ago, and the dot
@@ -231,11 +283,14 @@ final class OverviewView: NSView {
             out.append(.bar(CGRect(x: ix, y: y + 22, width: iw, height: 6), nil, d.color, c.track))
             let (al, avs) = measure("Not available", Fonts.small, c.sub, iw)
             out.append(.text(al, CGRect(origin: CGPoint(x: ix, y: y + 32), size: avs)))
+            ax.append((CGRect(x: ix, y: y, width: iw, height: 48), "5h limit, Not available"))
             y += 56
         }
         for (n, l) in d.limits.enumerated() {
             if n > 0 || d.missingFiveHour { y += 8 }
-            y += limit(l, d.color, ix, y, iw, c, &out)
+            let h = limit(l, d.color, ix, y, iw, c, &out)
+            ax.append((CGRect(x: ix, y: y, width: iw, height: h), limitLabel(l)))
+            y += h
         }
         return y - top + CARD_PAD - 4
     }
@@ -300,6 +355,49 @@ final class OverviewView: NSView {
             y += ss.height
         }
         return y - top + 8
+    }
+
+    // MARK: Accessibility
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .group }
+    override func accessibilityLabel() -> String? { "Overview" }
+
+    override func accessibilityChildren() -> [Any]? {
+        if let axCache { return axCache }
+        var out: [Any] = []
+        if let f = axFooter { out.append(AxBox(self, f.0, role: .staticText, text: f.1, parent: self)) }
+        for item in axItems {
+            let box = AxBox(self, item.rect, role: item.limits.isEmpty ? .staticText : .group, text: item.label, parent: self)
+            box.setAccessibilityChildren(item.limits.map { AxBox(self, $0.0, role: .staticText, text: $0.1, parent: box) })
+            out.append(box)
+        }
+        axCache = out
+        return out
+    }
+
+    /** A card as read: "Claude, Max, laptop 3m ago", then what went wrong and what to do */
+    private func sectionLabel(_ d: DetailProvider) -> String {
+        var parts = [d.name]
+        if let plan = d.plan { parts.append(plan) }
+        let age = d.age.isEmpty ? "" : d.age == "now" ? "just now" : "\(d.age) ago"
+        let from = [d.collector ?? "", age].filter { !$0.isEmpty }.joined(separator: " ")
+        if !from.isEmpty { parts.append(from) }
+        if let m = d.message {
+            parts.append(spoken(m.text))
+            if !m.hint.isEmpty { parts.append(m.hint) }
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /** A limit as read: "5h limit, 65% left, Reset 10:31 in 3h, Forecast +12% by the reset, ..." */
+    private func limitLabel(_ l: DetailLimit) -> String {
+        var parts = [l.label, "\(spoken(l.left)) left"]
+        if l.old { parts.append("an old value") }
+        for t in l.tiles {
+            parts.append([spoken(t.caption), t.main, t.sub].filter { !$0.isEmpty }.joined(separator: " "))
+        }
+        return parts.joined(separator: ", ")
     }
 
     override func draw(_ dirtyRect: NSRect) {

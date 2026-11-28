@@ -1,7 +1,8 @@
 // Headroom's window: a sidebar with the Overview (Overview.swift: every limit and its facts) and the settings, in four sections:
 // Connection (the server, the read token, to the keychain only, and the sample switch, saved with Save), Placement, Appearance and
-// Behavior (each change takes effect and is saved at once), with a status line at the bottom. Light or dark as the theme says.
-// Made when it is opened and let go when it is closed: nothing of it is kept, and nothing of it runs, while it is closed.
+// Behavior (each change takes effect and is saved at once), with a status line at the bottom. Light or dark as the theme says;
+// never larger than the screen's usable area (a section scrolls when the window is shorter than it). Made when it is opened and
+// let go when it is closed: nothing of it is kept, and nothing of it runs, while it is closed.
 
 import AppKit
 import HeadroomKit
@@ -19,23 +20,31 @@ private let FOLDS: [(String, FoldDelay)] = [("Quickly", .short), ("Normally", .n
 
 private let WIDTH: CGFloat = 860
 private let HEIGHT: CGFloat = 600
-/** The sidebar's width */
+/** The sidebar's width, and the height of its top (Headroom's ring and name) */
 private let SIDE: CGFloat = 200
-private let NAV_H: CGFloat = 32
+private let SIDE_TOP: CGFloat = 56
+/** The room under the settings' sections for the status line and Close */
+private let FOOT: CGFloat = 76
+/** A section's own size (its controls are laid out in it) */
+private let SECTION_W: CGFloat = 476
+private let SECTION_H: CGFloat = 380
+
+/** The login item is read and written on this queue, one at a time (a window opened again never shows a state older than a change) */
+private let loginQueue = DispatchQueue(label: "Headroom login item")
 
 /** The window's pages: the Overview, then the settings' sections */
 enum Page: Int, CaseIterable {
     case overview, connection, placement, appearance, behavior
 }
 
-/** The sidebar's entries: name, page (nil: a heading) and top */
-private let NAV: [(String, Page?, CGFloat)] = [
-    ("Overview", .overview, 64),
-    ("Settings", nil, 112),
-    ("Connection", .connection, 136),
-    ("Placement", .placement, 170),
-    ("Appearance", .appearance, 204),
-    ("Behavior", .behavior, 238),
+/** The sidebar's rows: name and page (nil: the heading over the settings' sections) */
+private let NAV: [(String, Page?)] = [
+    ("Overview", .overview),
+    ("Settings", nil),
+    ("Connection", .connection),
+    ("Placement", .placement),
+    ("Appearance", .appearance),
+    ("Behavior", .behavior),
 ]
 
 /** The index of a value among the options (the first when it isn't there) */
@@ -67,14 +76,8 @@ private final class HeadroomWindow: NSWindow {
     }
 }
 
-/** The sidebar: Headroom's ring and name, then the pages, the one shown marked */
-private final class SidebarView: NSView {
-    var selected = Page.overview {
-        didSet { needsDisplay = true }
-    }
-    var onPick: ((Page) -> Void)?
-    private static let body = NSFont.systemFont(ofSize: 13)
-    private static let head = NSFont.systemFont(ofSize: 13, weight: .semibold)
+/** The sidebar's background, with Headroom's ring and name at its top (the list of pages is under them) */
+private final class SideView: NSView {
     private static let title = NSFont.systemFont(ofSize: 15, weight: .semibold)
 
     override var isFlipped: Bool { true }
@@ -88,7 +91,8 @@ private final class SidebarView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let c = WindowColors.of(effectiveAppearance)
         c.side.setFill()
-        bounds.fill()
+        dirtyRect.fill()
+        guard dirtyRect.minY < SIDE_TOP else { return }
         // The menu bar's ring, in the ink's color
         let ring = StatusItemController.icon(StatusItemController.percent(nil))
         let tinted = NSImage(size: NSSize(width: 22, height: 22), flipped: false) { r in
@@ -98,43 +102,46 @@ private final class SidebarView: NSView {
             return true
         }
         tinted.draw(in: CGRect(x: 20, y: 20, width: 22, height: 22), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        text("Headroom", Self.title, c.ink, CGRect(x: 50, y: 18, width: SIDE - 60, height: 26))
-        for (name, page, top) in NAV {
-            let row = CGRect(x: 10, y: top, width: SIDE - 20, height: NAV_H)
-            if let page, page == selected {
-                c.selected.setFill()
-                NSBezierPath(roundedRect: row, xRadius: 5, yRadius: 5).fill()
-            }
-            let font = page == nil ? Self.body : page == selected ? Self.head : Self.body
-            text(name, font, page == nil ? c.sub : c.ink, CGRect(x: row.minX + 12, y: row.minY, width: row.width - 12, height: NAV_H))
-        }
-    }
-
-    /** One line, centred in its row */
-    private func text(_ s: String, _ font: NSFont, _ color: NSColor, _ r: CGRect) {
-        let a = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color])
-        let h = ceil(a.size().height)
-        a.draw(with: CGRect(x: r.minX, y: r.minY + (r.height - h) / 2, width: r.width, height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let p = convert(event.locationInWindow, from: nil)
-        guard p.x >= 10 && p.x < SIDE - 10 else { return }
-        if let hit = NAV.first(where: { $0.1 != nil && p.y >= $0.2 && p.y < $0.2 + NAV_H })?.1 { onPick?(hit) }
+        let name = NSAttributedString(string: "Headroom", attributes: [.font: Self.title, .foregroundColor: c.ink])
+        let h = ceil(name.size().height)
+        name.draw(with: CGRect(x: 50, y: 31 - h / 2, width: SIDE - 60, height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
 
-final class HeadroomWindowController: NSObject, NSWindowDelegate {
+/** A row of the list of pages: its name (the heading's gray) */
+private func navCell(_ name: String, heading: Bool) -> NSTableCellView {
+    let cell = NSTableCellView()
+    let text = NSTextField(labelWithString: name)
+    text.font = heading ? .systemFont(ofSize: 12) : .systemFont(ofSize: 13)
+    text.textColor = heading ? .secondaryLabelColor : .labelColor
+    text.lineBreakMode = .byTruncatingTail
+    text.translatesAutoresizingMaskIntoConstraints = false
+    cell.addSubview(text)
+    cell.textField = text
+    NSLayoutConstraint.activate([
+        text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+        text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+        heading ? text.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -4) : text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+    ])
+    return cell
+}
+
+final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private let app: AppState
     private var window: HeadroomWindow?
     private let content = FlippedView(frame: NSRect(x: 0, y: 0, width: WIDTH, height: HEIGHT))
-    private let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: SIDE, height: HEIGHT))
-    /** The settings' sections (the Overview is made the first time it is shown) */
-    private var pages: [Page: NSView] = [:]
+    private let side = SideView(frame: NSRect(x: 0, y: 0, width: SIDE, height: HEIGHT))
+    /** The pages, a list Tab reaches and the arrows move in */
+    private let nav = NSTableView()
+    private var navCells: [NSTableCellView] = []
+    /** The list is being set to the page shown (not a choice of the user's) */
+    private var syncing = false
+    /** The settings' sections, each scrolled when the window is shorter than it (the Overview is made the first time it is shown) */
+    private var pages: [Page: NSScrollView] = [:]
     private var page = Page.overview
     private var scroll: NSScrollView?
     private var overview: OverviewView?
-    /** Lays the Overview out again every 30 seconds while it is shown */
+    /** Lays the Overview out again every 30 seconds while it is shown and can be seen */
     private var ticker: Timer?
     /** The icons read when the window opened (both sets) */
     private var icons = ProviderIcons()
@@ -179,6 +186,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
             build()
             load()
             applyTheme()
+            fit()
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -187,7 +195,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
 
     /** The values may have changed: the Overview is laid out again when it is shown */
     func valuesChanged() {
-        if page == .overview { overview?.reload() }
+        if page == .overview && canBeSeen { overview?.reload() }
     }
 
     /** The prefs changed (here or elsewhere): the window's light or dark, and the icons chosen */
@@ -208,10 +216,31 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
         if window?.appearance?.name != look?.name { window?.appearance = look }
     }
 
-    /** Shows one page: the Overview, or a section with the status line and Close under it */
-    private func showPage(_ to: Page) {
+    /** Within the usable area of its screen (beside the Dock and under the menu bar): its own size at most, moved inside it */
+    private func fit() {
+        guard let w = window, let screen = w.screen ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        let full = w.frameRect(forContentRect: NSRect(x: 0, y: 0, width: WIDTH, height: HEIGHT)).size
+        var f = w.frame
+        let top = f.maxY
+        f.size = NSSize(width: min(full.width, area.width), height: min(full.height, area.height))
+        f.origin.y = top - f.height
+        f.origin.x = min(max(f.minX, area.minX), area.maxX - f.width)
+        f.origin.y = min(max(f.minY, area.minY), area.maxY - f.height)
+        if f == w.frame { return }
+        w.setFrame(f, display: true)
+        if page == .overview { overview?.reload() }
+    }
+
+    /** Shows one page: the Overview, or a section with the status line and Close under it. `focus`: the keyboard goes to it (not
+     * when it was chosen in the list, which keeps the keyboard) */
+    private func showPage(_ to: Page, focus: Bool = true) {
         page = to
-        sidebar.selected = to
+        if let row = NAV.firstIndex(where: { $0.1 == to }), nav.selectedRow != row {
+            syncing = true
+            nav.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            syncing = false
+        }
         for (p, v) in pages { v.isHidden = p != to }
         status.isHidden = to == .overview
         close.isHidden = to == .overview
@@ -219,24 +248,25 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
             let (s, o) = overviewPage()
             s.isHidden = false
             o.reload()
-            window?.makeFirstResponder(o)
+            if focus { window?.makeFirstResponder(o) }
         } else {
             scroll?.isHidden = true
-            if to == .connection { window?.makeFirstResponder(url) }
+            if focus && to == .connection { window?.makeFirstResponder(url) }
         }
         setTicker()
     }
 
-    /** The next page or the one before (Control-Tab, Command-] and Command-[) */
+    /** The next page or the one before (Control-Tab, Command-] and Command-[); the keyboard stays in the list when it is there */
     private func step(_ by: Int) {
         let all = Page.allCases
-        showPage(all[(page.rawValue + by + all.count) % all.count])
+        showPage(all[(page.rawValue + by + all.count) % all.count], focus: window?.firstResponder !== nav)
     }
 
     /** The Overview, made the first time it is shown */
     private func overviewPage() -> (NSScrollView, OverviewView) {
         if let s = scroll, let o = overview { return (s, o) }
-        let s = NSScrollView(frame: NSRect(x: SIDE, y: 0, width: WIDTH - SIDE, height: HEIGHT))
+        let s = NSScrollView(frame: NSRect(x: SIDE, y: 0, width: content.bounds.width - SIDE, height: content.bounds.height))
+        s.autoresizingMask = [.width, .height]
         s.hasVerticalScroller = true
         s.autohidesScrollers = true
         s.borderType = .noBorder
@@ -256,21 +286,59 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
         return (s, o)
     }
 
-    /** Every 30 seconds while the Overview is shown and the window open; nothing otherwise */
+    /** Whether the window can be seen now (open, not in the Dock, not wholly covered) */
+    private var canBeSeen: Bool {
+        guard let w = window else { return false }
+        return w.isVisible && !w.isMiniaturized && w.occlusionState.contains(.visible)
+    }
+
+    /** Every 30 seconds while the Overview is shown and can be seen; nothing otherwise */
     private func setTicker() {
-        let wanted = page == .overview && window?.isVisible == true
+        let wanted = page == .overview && canBeSeen
         if wanted == (ticker != nil) { return }
         ticker?.invalidate()
         ticker = nil
         if wanted {
-            let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-                guard let self, self.window?.occlusionState.contains(.visible) == true else { return }
-                self.overview?.reload()
-            }
+            let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.overview?.reload() }
             t.tolerance = 3
             RunLoop.main.add(t, forMode: .common)
             ticker = t
         }
+    }
+
+    // MARK: The list of pages
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        NAV.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        navCells.indices.contains(row) ? navCells[row] : nil
+    }
+
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        NAV[row].1 == nil ? 40 : 30
+    }
+
+    func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+        NAV[row].1 == nil
+    }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        NAV[row].1 != nil
+    }
+
+    /** The heading is passed over: the arrows go on to the row beyond it */
+    func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
+        guard let row = proposed.first, NAV[row].1 == nil else { return proposed }
+        let down = row > tableView.selectedRow
+        let next = down ? (row + 1..<NAV.count).first(where: { NAV[$0].1 != nil }) : (0..<row).last(where: { NAV[$0].1 != nil })
+        return next.map { IndexSet(integer: $0) } ?? IndexSet(integer: tableView.selectedRow)
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        guard !syncing, nav.selectedRow >= 0, let to = NAV[nav.selectedRow].1, to != page else { return }
+        showPage(to, focus: false)
     }
 
     private func label(_ s: String, size: CGFloat = 13, bold: Bool = false, gray: Bool = false) -> NSTextField {
@@ -291,18 +359,55 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
         popup.action = action
     }
 
-    /** A section's page, laid out from the top, right of the sidebar */
+    /** A section's page, right of the sidebar, in a scroll view of its own over the status line (it scrolls when the window is
+     * shorter than it) */
     private func newPage(_ p: Page) -> FlippedView {
-        let v = FlippedView(frame: NSRect(x: SIDE + 24, y: 20, width: 476, height: 380))
-        v.isHidden = true
-        pages[p] = v
-        content.addSubview(v)
+        let s = NSScrollView(frame: NSRect(x: SIDE, y: 0, width: WIDTH - SIDE, height: HEIGHT - FOOT))
+        s.autoresizingMask = [.width, .height]
+        s.hasVerticalScroller = true
+        s.autohidesScrollers = true
+        s.borderType = .noBorder
+        s.drawsBackground = false
+        s.isHidden = true
+        let doc = FlippedView(frame: NSRect(x: 0, y: 0, width: WIDTH - SIDE, height: SECTION_H + 20))
+        let v = FlippedView(frame: NSRect(x: 24, y: 20, width: SECTION_W, height: SECTION_H))
+        doc.addSubview(v)
+        s.documentView = doc
+        pages[p] = s
+        content.addSubview(s)
         return v
     }
 
     private func put(_ page: NSView, _ view: NSView, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
         view.frame = NSRect(x: x, y: y, width: w, height: h)
         page.addSubview(view)
+    }
+
+    /** The sidebar: Headroom's ring and name, then the list of pages */
+    private func buildSidebar() {
+        side.autoresizingMask = [.height]
+        content.addSubview(side)
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("page"))
+        column.width = SIDE - 20
+        nav.addTableColumn(column)
+        nav.headerView = nil
+        nav.style = .sourceList
+        nav.backgroundColor = .clear
+        nav.floatsGroupRows = false
+        nav.allowsEmptySelection = false
+        nav.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
+        nav.setAccessibilityLabel("Pages")
+        navCells = NAV.map { navCell($0.0, heading: $0.1 == nil) }
+        nav.dataSource = self
+        nav.delegate = self
+        let list = NSScrollView(frame: NSRect(x: 0, y: SIDE_TOP, width: SIDE, height: HEIGHT - SIDE_TOP))
+        list.autoresizingMask = [.height]
+        list.drawsBackground = false
+        list.borderType = .noBorder
+        list.hasVerticalScroller = false
+        list.documentView = nav
+        side.addSubview(list)
+        nav.sizeLastColumnToFit()
     }
 
     private func build() {
@@ -312,9 +417,10 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.backgroundColor = WindowColors.dynamic { $0.bg }
+        w.autorecalculatesKeyViewLoop = true
         w.onStep = { [weak self] in self?.step($0) }
-        sidebar.onPick = { [weak self] in self?.showPage($0) }
-        content.addSubview(sidebar)
+        content.autoresizingMask = [.width, .height]
+        buildSidebar()
         let x: CGFloat = 20, cw: CGFloat = 430
 
         // Connection: saved with Save only
@@ -414,20 +520,24 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
         loginHint.font = .systemFont(ofSize: 11)
         loginHint.textColor = .secondaryLabelColor
 
+        // Kept at the bottom whatever the window's height (the sections scroll above them)
         status.frame = NSRect(x: SIDE + 44, y: HEIGHT - 64, width: WIDTH - SIDE - 44 - 140, height: 40)
+        status.autoresizingMask = [.width, .minYMargin]
         content.addSubview(status)
         close.target = self
         close.action = #selector(closeClicked)
         close.keyEquivalent = "\u{1b}"
         close.frame = NSRect(x: WIDTH - 28 - 96, y: HEIGHT - 60, width: 96, height: 28)
+        close.autoresizingMask = [.minXMargin, .minYMargin]
         content.addSubview(close)
         w.contentView = content
         w.center()
         window = w
-        // Screens come and go: the list follows
+        // Screens come and go: the list follows, and the window stays within its screen
         screensWatch = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil,
                                                               queue: .main) { [weak self] _ in
             self?.fillScreens()
+            self?.fit()
         }
     }
 
@@ -509,9 +619,9 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
 
     /** The login item as the system has it */
     private func readLoginItem() {
-        DispatchQueue.global(qos: .userInitiated).async {
+        loginQueue.async { [weak self] in
             let now = LoginItem.status()
-            DispatchQueue.main.async { self.showLogin(now) }
+            DispatchQueue.main.async { self?.showLogin(now) }
         }
     }
 
@@ -597,7 +707,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
     @objc private func loginToggled() {
         let on = atLogin.state == .on
         atLogin.isEnabled = false
-        DispatchQueue.global(qos: .userInitiated).async {
+        loginQueue.async { [weak self] in
             let outcome: SaveError?
             do {
                 try LoginItem.set(on)
@@ -609,6 +719,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
             }
             let now = LoginItem.status()
             DispatchQueue.main.async {
+                guard let self else { return }
                 self.atLogin.isEnabled = true
                 self.showLogin(now)
                 let said: String
@@ -657,9 +768,29 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate {
         window?.close()
     }
 
-    /** Seen again (uncovered, or back from the Dock): the Overview's ages and times are brought up to date */
+    /** Covered, in the Dock, or seen again: the timer stops or starts, and the Overview is brought up to date once when it is seen
+     * again (its ages and times moved on meanwhile) */
+    private func visibilityChanged() {
+        let was = ticker != nil
+        setTicker()
+        if page == .overview && !was && ticker != nil { overview?.reload() }
+    }
+
     func windowDidChangeOcclusionState(_ notification: Notification) {
-        if page == .overview, window?.occlusionState.contains(.visible) == true { overview?.reload() }
+        visibilityChanged()
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        visibilityChanged()
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        visibilityChanged()
+    }
+
+    /** Moved to another screen: kept within it */
+    func windowDidChangeScreen(_ notification: Notification) {
+        fit()
     }
 
     /** Closed: nothing is kept running, and the window and its views are let go (once AppKit is done with them) */
