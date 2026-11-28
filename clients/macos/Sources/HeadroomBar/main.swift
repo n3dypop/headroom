@@ -19,7 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var app = AppState()
     private var notch: NotchController?
     private var status: StatusItemController?
-    private var settings: SettingsWindowController?
+    /** Headroom's window, only while it is open */
+    private var window: HeadroomWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One notch per sign-in, decided before anything reads or writes the settings
@@ -28,20 +29,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         installEditMenu()
-        let settings = SettingsWindowController(app: app)
-        self.settings = settings
         let status = StatusItemController(app: app)
-        status.openSettings = { settings.show() }
+        status.openSettings = { [weak self] in self?.open(.connection) }
+        status.openOverview = { [weak self] in self?.open(.overview) }
         self.status = status
         // HEADROOM_DESKTOP_OPEN=1 keeps the notch open with its first card (for checking the look without the pointer)
         let notch = NotchController(app: app, pinned: ProcessInfo.processInfo.environment["HEADROOM_DESKTOP_OPEN"] != nil)
         notch.onTray = { status.set($0, left: $1) }
         self.notch = notch
-        app.onChange = { [weak notch] in notch?.refresh() }
+        app.onChange = { [weak self] in
+            self?.notch?.refresh()
+            self?.window?.valuesChanged()
+        }
         // A change in the settings' Placement, Appearance or Behavior: placed and drawn again at once
-        app.onPrefs = { [weak notch] in notch?.applyPrefs() }
-        // The icons the settings read when they open (both sets), for the notch too
-        settings.onIcons = { [weak notch] in notch?.setIcons($0) }
+        app.onPrefs = { [weak self] in
+            self?.notch?.applyPrefs()
+            self?.window?.prefsChanged()
+        }
         app.startReading()
         // A login item from an earlier version gets the restart after a crash (a small file, read and written before Settings can
         // change it)
@@ -50,14 +54,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [app] _ in
             app.nudge()
         }
-        // First run with nothing set: open Settings
-        if app.with({ $0.mode == .setup }) { settings.show() }
+        // First run with nothing set: open the window at Connection
+        if app.with({ $0.mode == .setup }) { open(.connection) }
+    }
+
+    /** Opens Headroom's window at a page: made now if it isn't open, let go again when it closes */
+    private func open(_ page: Page) {
+        if let w = window {
+            w.show(page)
+            return
+        }
+        let w = HeadroomWindowController(app: app)
+        // The icons the window reads when it opens (both sets), for the notch too
+        w.onIcons = { [weak self] in self?.notch?.setIcons($0) }
+        w.onClosed = { [weak self, weak w] in
+            guard let self, let w, self.window === w else { return }
+            self.window = nil
+            // What the window took goes back to the system once AppKit has let go of it
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { _ = malloc_zone_pressure_relief(nil, 0) }
+        }
+        window = w
+        w.show(page)
     }
 
     /** Quitting waits for the settings queue: a change shown as set is in the file when the app ends (only once the app has its state;
      * a second copy that quits at once never made one) */
     func applicationWillTerminate(_ notification: Notification) {
-        if settings != nil { app.finishSaving() }
+        if status != nil { app.finishSaving() }
     }
 
     /** Copy, paste and select all in the settings fields (an app without a Dock icon has no menu bar of its own) */

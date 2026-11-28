@@ -205,7 +205,7 @@ private struct Anim {
 }
 
 /** The size an icon of that shape is drawn at in place of a square of side `box`: the widget's iconBox */
-private func iconBox(_ aspect: CGFloat, _ box: CGFloat) -> CGSize {
+func iconBox(_ aspect: CGFloat, _ box: CGFloat) -> CGSize {
     let ar = aspect.isFinite && aspect > 0 ? aspect : 1
     if ar < 1 { return CGSize(width: box * ar, height: box) }
     let w = min(box * ar.squareRoot(), box * 1.5)

@@ -1,5 +1,7 @@
-// The settings window, in four tabs: Connection (the server, the read token, to the keychain only, and the sample switch, saved
-// with Save), Placement, Appearance and Behavior (each change takes effect and is saved at once). A status line at the bottom.
+// Headroom's window: a sidebar with the Overview (Overview.swift: every limit and its facts) and the settings, in four sections:
+// Connection (the server, the read token, to the keychain only, and the sample switch, saved with Save), Placement, Appearance and
+// Behavior (each change takes effect and is saved at once), with a status line at the bottom. Light or dark as the theme says.
+// Made when it is opened and let go when it is closed: nothing of it is kept, and nothing of it runs, while it is closed.
 
 import AppKit
 import HeadroomKit
@@ -15,15 +17,127 @@ private let TINTS: [(String, GlassTint)] = [("Clear", .clear), ("Dark", .dark), 
 private let OPENS: [(String, OpenOn)] = [("When the pointer touches it", .hover), ("When clicked", .click)]
 private let FOLDS: [(String, FoldDelay)] = [("Quickly", .short), ("Normally", .normal), ("Slowly", .long)]
 
+private let WIDTH: CGFloat = 860
+private let HEIGHT: CGFloat = 600
+/** The sidebar's width */
+private let SIDE: CGFloat = 200
+private let NAV_H: CGFloat = 32
+
+/** The window's pages: the Overview, then the settings' sections */
+enum Page: Int, CaseIterable {
+    case overview, connection, placement, appearance, behavior
+}
+
+/** The sidebar's entries: name, page (nil: a heading) and top */
+private let NAV: [(String, Page?, CGFloat)] = [
+    ("Overview", .overview, 64),
+    ("Settings", nil, 112),
+    ("Connection", .connection, 136),
+    ("Placement", .placement, 170),
+    ("Appearance", .appearance, 204),
+    ("Behavior", .behavior, 238),
+]
+
 /** The index of a value among the options (the first when it isn't there) */
 private func optionIndex<T: Equatable>(_ options: [(String, T)], _ value: T) -> Int {
     options.firstIndex { $0.1 == value } ?? 0
 }
 
-final class SettingsWindowController: NSObject, NSWindowDelegate {
+/** Esc closes it; Control-Tab and Command-] go to the next page, with Shift or Command-[ to the one before */
+private final class HeadroomWindow: NSWindow {
+    var onStep: ((Int) -> Void)?
+
+    override func cancelOperation(_ sender: Any?) {
+        performClose(sender)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown {
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            if event.keyCode == 48 && (mods == .control || mods == [.control, .shift]) {
+                onStep?(mods.contains(.shift) ? -1 : 1)
+                return
+            }
+            if mods == .command, let c = event.charactersIgnoringModifiers, c == "]" || c == "[" {
+                onStep?(c == "]" ? 1 : -1)
+                return
+            }
+        }
+        super.sendEvent(event)
+    }
+}
+
+/** The sidebar: Headroom's ring and name, then the pages, the one shown marked */
+private final class SidebarView: NSView {
+    var selected = Page.overview {
+        didSet { needsDisplay = true }
+    }
+    var onPick: ((Page) -> Void)?
+    private static let body = NSFont.systemFont(ofSize: 13)
+    private static let head = NSFont.systemFont(ofSize: 13, weight: .semibold)
+    private static let title = NSFont.systemFont(ofSize: 15, weight: .semibold)
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let c = WindowColors.of(effectiveAppearance)
+        c.side.setFill()
+        bounds.fill()
+        // The menu bar's ring, in the ink's color
+        let ring = StatusItemController.icon(StatusItemController.percent(nil))
+        let tinted = NSImage(size: NSSize(width: 22, height: 22), flipped: false) { r in
+            ring.draw(in: r)
+            c.ink.set()
+            r.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.draw(in: CGRect(x: 20, y: 20, width: 22, height: 22), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        text("Headroom", Self.title, c.ink, CGRect(x: 50, y: 18, width: SIDE - 60, height: 26))
+        for (name, page, top) in NAV {
+            let row = CGRect(x: 10, y: top, width: SIDE - 20, height: NAV_H)
+            if let page, page == selected {
+                c.selected.setFill()
+                NSBezierPath(roundedRect: row, xRadius: 5, yRadius: 5).fill()
+            }
+            let font = page == nil ? Self.body : page == selected ? Self.head : Self.body
+            text(name, font, page == nil ? c.sub : c.ink, CGRect(x: row.minX + 12, y: row.minY, width: row.width - 12, height: NAV_H))
+        }
+    }
+
+    /** One line, centred in its row */
+    private func text(_ s: String, _ font: NSFont, _ color: NSColor, _ r: CGRect) {
+        let a = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color])
+        let h = ceil(a.size().height)
+        a.draw(with: CGRect(x: r.minX, y: r.minY + (r.height - h) / 2, width: r.width, height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard p.x >= 10 && p.x < SIDE - 10 else { return }
+        if let hit = NAV.first(where: { $0.1 != nil && p.y >= $0.2 && p.y < $0.2 + NAV_H })?.1 { onPick?(hit) }
+    }
+}
+
+final class HeadroomWindowController: NSObject, NSWindowDelegate {
     private let app: AppState
-    private var window: NSWindow?
-    private let tabs = NSTabView()
+    private var window: HeadroomWindow?
+    private let content = FlippedView(frame: NSRect(x: 0, y: 0, width: WIDTH, height: HEIGHT))
+    private let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: SIDE, height: HEIGHT))
+    /** The settings' sections (the Overview is made the first time it is shown) */
+    private var pages: [Page: NSView] = [:]
+    private var page = Page.overview
+    private var scroll: NSScrollView?
+    private var overview: OverviewView?
+    /** Lays the Overview out again every 30 seconds while it is shown */
+    private var ticker: Timer?
+    /** The icons read when the window opened (both sets) */
+    private var icons = ProviderIcons()
     // Connection
     private let url = NSTextField()
     private let token = NSSecureTextField()
@@ -38,8 +152,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let tintPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let motion = NSButton(checkboxWithTitle: "Animations", target: nil, action: nil)
     private let iconsBox = NSBox()
-    /** Told the icons read when the settings open (both sets), so the notch draws files added since */
+    /** Told the icons read when the window opens (both sets), so the notch draws files added since */
     var onIcons: ((ProviderIcons) -> Void)?
+    /** Told once the window has closed (it is let go then) */
+    var onClosed: (() -> Void)?
     // Behavior
     private let openPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let foldPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -47,7 +163,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let atLogin = NSButton(checkboxWithTitle: "Start Headroom when you log in", target: nil, action: nil)
     private let loginHint = NSTextField(wrappingLabelWithString: "")
     private let openLoginItems = NSButton(title: "Open Login Items…", target: nil, action: nil)
+    // Under the settings' sections
     private let status = NSTextField(wrappingLabelWithString: "")
+    private let close = NSButton(title: "Close", target: nil, action: nil)
     private var screensWatch: Any?
 
     init(app: AppState) {
@@ -55,14 +173,104 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         super.init()
     }
 
-    /** Opens the settings (or brings them to the front) */
-    func show() {
-        if window == nil { build() }
-        // Brought to the front as it is when already open (what is being typed stays)
-        if window?.isVisible != true { load() }
+    /** Opens the window at a page (or brings it to the front there) */
+    func show(_ to: Page) {
+        if window == nil {
+            build()
+            load()
+            applyTheme()
+        }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
-        if tabs.selectedTabViewItem?.identifier as? String == "connection" { window?.makeFirstResponder(url) }
+        showPage(to)
+    }
+
+    /** The values may have changed: the Overview is laid out again when it is shown */
+    func valuesChanged() {
+        if page == .overview { overview?.reload() }
+    }
+
+    /** The prefs changed (here or elsewhere): the window's light or dark, and the icons chosen */
+    func prefsChanged() {
+        applyTheme()
+        if page == .overview { overview?.reload() }
+    }
+
+    /** Light or dark as the theme says: Dark and Light their own, System and Liquid Glass (the notch's only) as macOS is */
+    private func applyTheme() {
+        let theme = app.with { $0.settings.prefs.theme }
+        let look: NSAppearance?
+        switch theme {
+        case .dark: look = NSAppearance(named: .darkAqua)
+        case .light: look = NSAppearance(named: .aqua)
+        case .system, .glass: look = nil
+        }
+        if window?.appearance?.name != look?.name { window?.appearance = look }
+    }
+
+    /** Shows one page: the Overview, or a section with the status line and Close under it */
+    private func showPage(_ to: Page) {
+        page = to
+        sidebar.selected = to
+        for (p, v) in pages { v.isHidden = p != to }
+        status.isHidden = to == .overview
+        close.isHidden = to == .overview
+        if to == .overview {
+            let (s, o) = overviewPage()
+            s.isHidden = false
+            o.reload()
+            window?.makeFirstResponder(o)
+        } else {
+            scroll?.isHidden = true
+            if to == .connection { window?.makeFirstResponder(url) }
+        }
+        setTicker()
+    }
+
+    /** The next page or the one before (Control-Tab, Command-] and Command-[) */
+    private func step(_ by: Int) {
+        let all = Page.allCases
+        showPage(all[(page.rawValue + by + all.count) % all.count])
+    }
+
+    /** The Overview, made the first time it is shown */
+    private func overviewPage() -> (NSScrollView, OverviewView) {
+        if let s = scroll, let o = overview { return (s, o) }
+        let s = NSScrollView(frame: NSRect(x: SIDE, y: 0, width: WIDTH - SIDE, height: HEIGHT))
+        s.hasVerticalScroller = true
+        s.autohidesScrollers = true
+        s.borderType = .noBorder
+        s.drawsBackground = true
+        s.backgroundColor = WindowColors.dynamic { $0.bg }
+        s.verticalLineScroll = 40
+        s.verticalPageScroll = 40
+        let o = OverviewView(app: app)
+        o.icon = { [weak self] p in
+            guard let self else { return nil }
+            return self.icons.icon(p, prefs: self.app.with { $0.settings.prefs })
+        }
+        s.documentView = o
+        content.addSubview(s)
+        scroll = s
+        overview = o
+        return (s, o)
+    }
+
+    /** Every 30 seconds while the Overview is shown and the window open; nothing otherwise */
+    private func setTicker() {
+        let wanted = page == .overview && window?.isVisible == true
+        if wanted == (ticker != nil) { return }
+        ticker?.invalidate()
+        ticker = nil
+        if wanted {
+            let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+                guard let self, self.window?.occlusionState.contains(.visible) == true else { return }
+                self.overview?.reload()
+            }
+            t.tolerance = 3
+            RunLoop.main.add(t, forMode: .common)
+            ticker = t
+        }
     }
 
     private func label(_ s: String, size: CGFloat = 13, bold: Bool = false, gray: Bool = false) -> NSTextField {
@@ -83,9 +291,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         popup.action = action
     }
 
-    /** A tab's page, laid out from the top */
-    private func newPage() -> FlippedView {
-        FlippedView(frame: NSRect(x: 0, y: 0, width: 476, height: 380))
+    /** A section's page, laid out from the top, right of the sidebar */
+    private func newPage(_ p: Page) -> FlippedView {
+        let v = FlippedView(frame: NSRect(x: SIDE + 24, y: 20, width: 476, height: 380))
+        v.isHidden = true
+        pages[p] = v
+        content.addSubview(v)
+        return v
     }
 
     private func put(_ page: NSView, _ view: NSView, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) {
@@ -93,20 +305,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         page.addSubview(view)
     }
 
-    private func item(_ id: String, _ title: String, _ page: NSView) -> NSTabViewItem {
-        let item = NSTabViewItem(identifier: id)
-        item.label = title
-        item.view = page
-        return item
-    }
-
     private func build() {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 500), styleMask: [.titled, .closable, .miniaturizable],
-                         backing: .buffered, defer: false)
-        w.title = "Headroom Settings"
+        let w = HeadroomWindow(contentRect: NSRect(x: 0, y: 0, width: WIDTH, height: HEIGHT), styleMask: [.titled, .closable, .miniaturizable],
+                               backing: .buffered, defer: true)
+        w.title = "Headroom"
         w.isReleasedWhenClosed = false
         w.delegate = self
-        let content = FlippedView(frame: NSRect(x: 0, y: 0, width: 520, height: 500))
+        w.backgroundColor = WindowColors.dynamic { $0.bg }
+        w.onStep = { [weak self] in self?.step($0) }
+        sidebar.onPick = { [weak self] in self?.showPage($0) }
+        content.addSubview(sidebar)
         let x: CGFloat = 20, cw: CGFloat = 430
 
         // Connection: saved with Save only
@@ -116,7 +324,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let save = NSButton(title: "Save", target: self, action: #selector(saveClicked))
         save.keyEquivalent = "\r"
         let remove = NSButton(title: "Remove token", target: self, action: #selector(removeClicked))
-        let connection = newPage()
+        let connection = newPage(.connection)
         let about = "Shows the usage limits your Headroom server has. It reads the server every 5 minutes at most, and never touches Claude, "
             + "Codex or Gemini itself."
         put(connection, label(about), x, 12, cw, 40)
@@ -129,7 +337,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         put(connection, demo, x, 226, cw, 22)
         put(connection, save, x, 262, 96, 28)
         put(connection, remove, x + 104, 262, 130, 28)
-        tabs.addTabViewItem(item("connection", "Connection", connection))
 
         // Placement
         screenPopup.target = self
@@ -148,7 +355,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         middle.alignment = .center
         let bottom = hint("Bottom")
         bottom.alignment = .right
-        let placement = newPage()
+        let placement = newPage(.placement)
         put(placement, label("Screen"), x, 16, cw, 18)
         put(placement, screenPopup, x, 38, cw, 26)
         let automatic = "Automatic puts the notch on the screen furthest right, where the pointer stops at the edge. A chosen screen that "
@@ -161,7 +368,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         put(placement, bottom, x + cw - 120, 166, 120, 16)
         put(placement, label("Size"), x, 198, cw, 18)
         put(placement, sizePopup, x, 220, 180, 26)
-        tabs.addTabViewItem(item("placement", "Placement", placement))
 
         // Appearance
         fill(themePopup, THEMES, #selector(themeChosen))
@@ -171,7 +377,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let glassNote = liquidGlassAvailable()
             ? "Liquid Glass shows the screen behind the notch through it."
             : "Liquid Glass needs macOS 26: here the glass is a blurred background."
-        let appearance = newPage()
+        let appearance = newPage(.appearance)
         put(appearance, label("Theme"), x, 16, cw, 18)
         put(appearance, themePopup, x, 38, 220, 26)
         put(appearance, hint("System follows the light or dark look of macOS."), x, 68, cw, 16)
@@ -183,7 +389,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         iconsBox.title = "Icons"
         iconsBox.contentView = FlippedView(frame: NSRect(x: 0, y: 0, width: cw - 20, height: 84))
         put(appearance, iconsBox, x, 244, cw, 112)
-        tabs.addTabViewItem(item("appearance", "Appearance", appearance))
 
         // Behavior
         fill(openPopup, OPENS, #selector(openChosen))
@@ -195,7 +400,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         openLoginItems.target = self
         openLoginItems.action = #selector(openLoginItemsClicked)
         openLoginItems.isHidden = true
-        let behavior = newPage()
+        let behavior = newPage(.behavior)
         put(behavior, label("Open the notch"), x, 16, cw, 18)
         put(behavior, openPopup, x, 38, 280, 26)
         put(behavior, hint("Once it is open, the card follows the pointer either way."), x, 68, cw, 16)
@@ -206,17 +411,15 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         put(behavior, atLogin, x, 214, cw, 22)
         put(behavior, loginHint, x, 238, cw, 34)
         put(behavior, openLoginItems, x, 276, 170, 28)
-        tabs.addTabViewItem(item("behavior", "Behavior", behavior))
         loginHint.font = .systemFont(ofSize: 11)
         loginHint.textColor = .secondaryLabelColor
 
-        tabs.frame = NSRect(x: 12, y: 12, width: 496, height: 422)
-        content.addSubview(tabs)
-        status.frame = NSRect(x: 20, y: 444, width: 380, height: 40)
+        status.frame = NSRect(x: SIDE + 44, y: HEIGHT - 64, width: WIDTH - SIDE - 44 - 140, height: 40)
         content.addSubview(status)
-        let close = NSButton(title: "Close", target: self, action: #selector(closeClicked))
+        close.target = self
+        close.action = #selector(closeClicked)
         close.keyEquivalent = "\u{1b}"
-        close.frame = NSRect(x: 412, y: 448, width: 96, height: 28)
+        close.frame = NSRect(x: WIDTH - 28 - 96, y: HEIGHT - 60, width: 96, height: 28)
         content.addSubview(close)
         w.contentView = content
         w.center()
@@ -246,9 +449,10 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         openPopup.selectItem(at: optionIndex(OPENS, prefs.openOn))
         foldPopup.selectItem(at: optionIndex(FOLDS, prefs.foldDelay))
         hideFullscreen.state = prefs.hideFullscreen ? .on : .off
-        let icons = ProviderIcons.load()
+        icons = ProviderIcons.load()
         fillIcons(icons, prefs)
         onIcons?(icons)
+        overview?.reload()
         readLoginItem()
     }
 
@@ -453,7 +657,21 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window?.close()
     }
 
+    /** Seen again (uncovered, or back from the Dock): the Overview's ages and times are brought up to date */
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if page == .overview, window?.occlusionState.contains(.visible) == true { overview?.reload() }
+    }
+
+    /** Closed: nothing is kept running, and the window and its views are let go (once AppKit is done with them) */
     func windowWillClose(_ notification: Notification) {
         token.stringValue = ""
+        ticker?.invalidate()
+        ticker = nil
+        if let w = screensWatch { NotificationCenter.default.removeObserver(w) }
+        screensWatch = nil
+        DispatchQueue.main.async { [weak self] in
+            self?.window?.delegate = nil
+            self?.onClosed?()
+        }
     }
 }

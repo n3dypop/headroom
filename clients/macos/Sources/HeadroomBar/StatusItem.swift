@@ -1,5 +1,5 @@
 // The menu bar item: its ring shows what is left (the mean over the providers), its tooltip says it per provider; its menu lists
-// each provider, then Refresh now, Settings… and Quit.
+// Open Headroom (its window, at the Overview), each provider, then Refresh now, Settings… (the window, at Connection) and Quit.
 
 import AppKit
 import HeadroomKit
@@ -10,7 +10,9 @@ final class StatusItemController: NSObject {
     private var shown = Tray(lines: [], tooltip: "Headroom")
     /** What the icon's ring shows, in whole percents */
     private var pct = StatusItemController.percent(nil)
+    /** Headroom's window at Connection ("Settings…"), and at the Overview ("Open Headroom") */
     var openSettings: (() -> Void)?
+    var openOverview: (() -> Void)?
 
     init(app: AppState) {
         self.app = app
@@ -31,7 +33,7 @@ final class StatusItemController: NSObject {
 
     /** A hat inside a ring filled clockwise from 12 o'clock with what is left, the rest faint: a template image (it follows the
      * menu bar's light or dark look). The shapes are the Windows icons' (clients/windows/src/ringicon.rs), in a 64 box */
-    private static func icon(_ pct: Int) -> NSImage {
+    static func icon(_ pct: Int) -> NSImage {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { rect in
             guard let g = NSGraphicsContext.current?.cgContext else { return false }
             g.scaleBy(x: rect.width / 64, y: rect.height / 64)
@@ -99,6 +101,10 @@ final class StatusItemController: NSObject {
 
     private func rebuild() {
         let menu = NSMenu()
+        let open = NSMenuItem(title: "Open Headroom", action: #selector(showOverview), keyEquivalent: "")
+        open.target = self
+        menu.addItem(open)
+        menu.addItem(.separator())
         for line in shown.lines {
             let i = NSMenuItem(title: line, action: nil, keyEquivalent: "")
             i.isEnabled = false
@@ -124,5 +130,9 @@ final class StatusItemController: NSObject {
 
     @objc private func showSettings() {
         openSettings?()
+    }
+
+    @objc private func showOverview() {
+        openOverview?()
     }
 }
