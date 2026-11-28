@@ -754,12 +754,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     bottom: HEIGHT * dpi as i32 / 96,
                 };
                 let _ = AdjustWindowRectExForDpi(&mut full, STYLE, false, WS_EX_CONTROLPARENT, dpi);
-                let r = fitted(RECT {
-                    left: at.left,
-                    top: at.top,
-                    right: at.left + full.right - full.left,
-                    bottom: at.top + full.bottom - full.top,
-                });
+                // The screen is the one Windows suggests it for (the restored size could reach back into the one it left)
+                let r = fitted(
+                    RECT {
+                        left: at.left,
+                        top: at.top,
+                        right: at.left + full.right - full.left,
+                        bottom: at.top + full.bottom - full.top,
+                    },
+                    &at,
+                );
                 let _ = SetWindowPos(
                     hwnd,
                     None,
@@ -806,14 +810,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
-/** A window rectangle cut to the work area of the screen it is on (no larger, and moved inside) */
-fn fitted(r: RECT) -> RECT {
+/** A window rectangle cut to the work area of the screen `on` is on (no larger, and moved inside) */
+fn fitted(r: RECT, on: &RECT) -> RECT {
     unsafe {
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        let monitor = MonitorFromRect(on, MONITOR_DEFAULTTONEAREST);
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return r;
         }
@@ -1228,7 +1232,8 @@ fn build(page: usize) -> Result<()> {
                     ex,
                     PCWSTR(class_name.as_ptr()),
                     PCWSTR(t.as_ptr()),
-                    WINDOW_STYLE(style) | WS_CHILD,
+                    // Clipped to the ones above (the status line stays drawn over what it overlaps)
+                    WINDOW_STYLE(style) | WS_CHILD | WS_CLIPSIBLINGS,
                     0,
                     0,
                     0,
