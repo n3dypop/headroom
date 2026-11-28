@@ -116,7 +116,8 @@ final class OverviewView: NSView {
             if event.charactersIgnoringModifiers == " " {
                 to = event.modifierFlags.contains(.shift) ? y - page : y + page
             } else {
-                return super.keyDown(with: event)
+                // Esc and the rest as the key bindings say (Esc is cancelOperation, which closes the window)
+                return interpretKeyEvents([event])
             }
         }
         let most = max(0, frame.height - clip.bounds.height)
@@ -168,9 +169,22 @@ final class OverviewView: NSView {
         ops = out
         height = y + 16
         let fullHeight = max(height, clip.bounds.height)
-        if frame.width != w || frame.height != fullHeight { setFrameSize(NSSize(width: w, height: fullHeight)) }
+        if frame.width != w || frame.height != fullHeight {
+            setFrameSize(NSSize(width: w, height: fullHeight))
+            // A scroller that takes room (not an overlay one) came or went with the height: laid out again for the new width
+            enclosingScrollView?.tile()
+            if clip.bounds.width != w && !again {
+                again = true
+                defer { again = false }
+                reload()
+                return
+            }
+        }
         needsDisplay = true
     }
+
+    /** Laying out a second time, for the width a scroller left */
+    private var again = false
 
     /** A provider's card: its header, then why it shows nothing or what went wrong, then each limit. Its height */
     private func section(_ d: DetailProvider, _ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ c: WindowColors, _ out: inout [Op]) -> CGFloat {
