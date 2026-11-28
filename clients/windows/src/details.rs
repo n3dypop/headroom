@@ -213,7 +213,7 @@ fn bar(g: &Gfx, c: &Colors, x: f32, y: f32, w: f32, p: Option<&Pieces>, hex: &st
 impl Overview {
     fn new(hwnd: HWND) -> Result<Overview> {
         let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32;
-        let gfx = Gfx::new(dpi)?;
+        let gfx = Gfx::software(dpi)?;
         let fmt = formats(&gfx)?;
         Ok(Overview {
             hwnd,

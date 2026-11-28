@@ -135,6 +135,8 @@ thread_local! {
     static ALT_HAS: Cell<[bool; 3]> = const { Cell::new([false; 3]) };
     /** Filling the controls: their changes aren't taken as the user's */
     static LOADING: Cell<bool> = const { Cell::new(false) };
+    /** The glass's choices apply (the Liquid Glass theme): else their labels are gray */
+    static GLASS_ON: Cell<bool> = const { Cell::new(false) };
 }
 
 /** The window while it is open (the message loop hands it the keyboard: Tab, Enter, Esc) */
@@ -337,10 +339,18 @@ fn load_icons(dlg: HWND, p: &Prefs) {
 
 /** The glass's choices only matter with the Liquid Glass theme */
 fn enable_glass(dlg: HWND, on: bool) {
-    for id in [ID_BACKDROP, ID_BACKDROP_HINT, ID_TINT_LABEL, ID_TINT] {
-        with_label(dlg, id, |h| unsafe {
-            let _ = EnableWindow(h, on);
-        });
+    // The box and the list are turned off; their labels only turn gray (Windows draws a turned-off label embossed, which reads
+    // badly in the dark)
+    GLASS_ON.with(|g| g.set(on));
+    for id in [ID_BACKDROP, ID_TINT] {
+        unsafe {
+            let _ = EnableWindow(item(dlg, id), on);
+        }
+    }
+    for id in [ID_BACKDROP + LABEL, ID_BACKDROP_HINT, ID_TINT_LABEL] {
+        unsafe {
+            let _ = InvalidateRect(Some(item(dlg, id)), None, true);
+        }
     }
 }
 
@@ -708,9 +718,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     ID_POS_BOTTOM,
                 ]
                 .contains(&id);
+                let off = !GLASS_ON.with(Cell::get)
+                    && [ID_BACKDROP + LABEL, ID_BACKDROP_HINT, ID_TINT_LABEL].contains(&id);
                 SetTextColor(
                     dc,
-                    crate::details::colorref(if hint { c.sub } else { c.ink }),
+                    crate::details::colorref(if hint || off { c.sub } else { c.ink }),
                 );
                 let bg = BRUSHES.with(Cell::get).0;
                 if bg != 0 {
@@ -758,8 +770,28 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 LRESULT(0)
             }
+            // Gone with its children (the Overview's drawing too): what it took is handed back
+            WM_NCDESTROY => {
+                trim();
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+}
+
+/** Hands back the memory the window took: the heap's free blocks, and the pages not in use now (they come back when needed) */
+fn trim() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetProcessHeap() -> isize;
+        fn HeapCompact(heap: isize, flags: u32) -> usize;
+        fn GetCurrentProcess() -> isize;
+        fn SetProcessWorkingSetSize(process: isize, minimum: usize, maximum: usize) -> i32;
+    }
+    unsafe {
+        HeapCompact(GetProcessHeap(), 0);
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
 
