@@ -92,6 +92,67 @@ function trayModel(cells) {
   return { lines, tooltip: tooltip.length > 127 ? `${tooltip.slice(0, 126)}…` : tooltip };
 }
 
+// ---- What the details window shows (the widget's details screen: detailHtml; src/model.rs mirrors these) ----
+
+/** Text the widget escaped for its HTML, as plain text again */
+const plain = (html) => String(html).replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e]);
+
+/**
+ * The order of a provider's limits in the details: the overall ones, then its per-model and per-group ones, then the ones shown in
+ * the details only; in each, the shorter window first (5h before weekly), else as the view has them (the widget's detailOrder)
+ */
+function detailOrder(p) {
+  const group = (id) => (p.main_window_ids.includes(id) ? 0 : p.windows[id]?.detail_only ? 2 : 1);
+  const length = (id) => (id.includes("five_hour") ? 0 : id.includes("seven_day") ? 1 : 2);
+  return p.window_ids
+    .map((id, i) => ({ id, i }))
+    .sort((a, b) => group(a.id) - group(b.id) || length(a.id) - length(b.id) || a.i - b.i)
+    .map((x) => x.id);
+}
+
+/** Each provider the details show (the widget's default ones), with what its section holds */
+function detailModel(view, now) {
+  const groups = lib.groupsOf(view, "", now, { allScoped: true });
+  return lib.defaultProviders(view).map((id) => {
+    const p = view?.[id] ?? null;
+    const fresh = p ? lib.freshnessOf(view, id, now) : { level: "unknown" };
+    const age = p ? lib.providerAge(p, now) : null;
+    const base = {
+      provider: id,
+      name: lib.PROVIDER_NAMES[id],
+      color: lib.BRAND_COLORS[id] ?? "#8e8e93",
+      plan: groups.find((g) => g.provider === id)?.plan ?? null,
+      // Which PC fetched the values, and how long ago ("" when unknown)
+      collector: p?.collector || null,
+      age: age === null ? "" : age < 1 ? "now" : lib.formatDuration(age),
+      fresh: { level: fresh.level, color: lib.FRESH_COLORS[fresh.level] ?? "#8e8e93" },
+    };
+    if (!p) {
+      const text = lib.missingText(id);
+      return { ...base, message: { text: `${lib.SYMBOLS.unknown} ${text}`, hint: text === lib.NOT_SET_UP ? lib.NOT_SET_UP_HINT : "" }, missing_five_hour: false, limits: [] };
+    }
+    const message = p.error_code
+      ? { text: `${lib.SYMBOLS.runout} ${plain(lib.esc(lib.DETAIL_ERROR_NAMES[p.error_code] ?? lib.ERROR_NAMES[p.error_code]))}`, hint: lib.errorHint(p.error_code, id) }
+      : p.window_ids.length === 0 ? { text: `${lib.SYMBOLS.runout} No limits to show`, hint: "" } : null;
+    return {
+      ...base,
+      message,
+      missing_five_hour: lib.missingFiveHour(p),
+      limits: detailOrder(p).map((wid) => {
+        const w = lib.atDisplayTime(p.windows[wid], now);
+        return {
+          id: wid,
+          label: lib.limitLabel(w),
+          left: `${w.reset_passed ? `${lib.RESET_MARK} ` : ""}${lib.remainingText(w)}`,
+          old: w.value_status === "old",
+          pieces: pieces(w, now),
+          tiles: lib.detailTiles(w, now).map((t) => ({ caption: t.caption, main: plain(t.main), sub: t.sub ?? "", warn: Boolean(t.warn), wide: Boolean(t.wide) })),
+        };
+      }),
+    };
+  });
+}
+
 // ---- The views ----
 
 const NOW = new Date("2026-11-16T13:05:00.000Z");
@@ -113,7 +174,7 @@ const win = (id, used, o = {}) => ({
   recent_minutes: id.includes("five_hour") ? 60 : 1440, confidence: o.confidence ?? "high",
   fetched_at: o.fetched === null ? null : at(-(o.age ?? 1)),
   resets_at: o.resets === null ? null : at(o.resets ?? (id.includes("five_hour") ? 180 : 3 * 1440)),
-  eta_at: null, reset_first: null, eta_minutes: null, rate_15m: null,
+  eta_at: null, reset_first: null, eta_minutes: null, rate_15m: o.rate15 ?? null,
   rate_60m: o.rate60 ?? o.rate ?? null, rate_24h: o.rate ?? null,
   ...(o.noPace ? {} : { rate_pace: o.pace ?? o.rate ?? 0 }),
   detail_only: o.detail === true,
@@ -180,6 +241,17 @@ cases.push({
     codex: provider([win("seven_day", 41), win("codex_other_seven_day", 12, { scope: "codex_other" })], { status: "error" }),
   }),
   offsets: [0, 601],
+});
+cases.push({
+  name: "rates over 15 minutes, recent amounts and PCs",
+  body: body({
+    claude: { ...provider([
+      win("five_hour", 35, { rate: 4, rate60: 6.25, rate15: 30, recent: 7.25, quality: "approx", confidence: "medium" }),
+      win("seven_day", 62, { rate: 0.8, rate15: 9, confidence: "low" }),
+    ]), collector: "macbook-pro" },
+    codex: { ...provider([win("five_hour", 20, { rate15: 1, rate: null, noPace: true, age: 200 }), win("seven_day", 30, { rate: 0, confidence: "insufficient" })]), collector: "a-name-longer-than-thirty-two-chars" },
+  }),
+  offsets: [0, 45, 3000],
 });
 cases.push({
   name: "a long label and extra fields",
@@ -319,14 +391,14 @@ const out = {
       shown: offsets.map((m) => {
         const now = new Date(NOW.getTime() + m * 60000);
         const cells = notchModel(view, now);
-        return { now: now.toISOString(), cells, tray: trayModel(cells) };
+        return { now: now.toISOString(), cells, tray: trayModel(cells), details: detailModel(view, now) };
       }),
     };
   }).concat(texts.map(({ name, text }) => {
     const view = lib.sanitizeView(JSON.parse(text));
     if (!view) throw new Error(`the widget refuses the view of "${name}"`);
     const cells = notchModel(view, NOW);
-    return { name, text, shown: [{ now: NOW.toISOString(), cells, tray: trayModel(cells) }] };
+    return { name, text, shown: [{ now: NOW.toISOString(), cells, tray: trayModel(cells), details: detailModel(view, NOW) }] };
   })),
   dates: [datesIn("America/New_York"), datesIn(TIME_ZONE)],
   // The widget accepts the client-only ones (no bound on the number of limits; numbers and strings JSON.parse takes)

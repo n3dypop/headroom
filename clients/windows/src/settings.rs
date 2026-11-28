@@ -1,10 +1,12 @@
-//! The settings window, in four tabs: Connection (the server, the read token, which goes to the credential store only, and the
-//! sample switch; saved with Save), Placement, Appearance and Behavior (each change is shown and saved at once).
+//! Headroom's window: a sidebar with the Overview (details.rs: every limit and its facts) and the settings, in four sections:
+//! Connection (the server, the read token, which goes to the credential store only, and the sample switch; saved with Save),
+//! Placement, Appearance and Behavior (each change is shown and saved at once). Light or dark as the theme says.
 
 use crate::prefs::{FoldDelay, OpenOn, Prefs, Size, Theme, Tint};
 use std::cell::{Cell, RefCell};
-use windows::core::{w, Result, PCWSTR};
+use windows::core::{w, Result, BOOL, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
@@ -18,8 +20,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const TBM_GETPOS: u32 = WM_USER;
 const SS_CENTER: u32 = 1;
 const SS_RIGHT: u32 = 2;
+const SS_NOTIFY: u32 = 0x100;
 
-const ID_TABS: i32 = 9;
 // Connection
 const ID_URL: i32 = 10;
 const ID_TOKEN: i32 = 11;
@@ -44,13 +46,13 @@ const ID_SIZE: i32 = 39;
 // Appearance
 const ID_THEME_LABEL: i32 = 50;
 const ID_THEME: i32 = 51;
-const ID_GLASS_GROUP: i32 = 52;
+const ID_GLASS_LABEL: i32 = 52;
 const ID_BACKDROP: i32 = 53;
 const ID_BACKDROP_HINT: i32 = 54;
 const ID_TINT_LABEL: i32 = 55;
 const ID_TINT: i32 = 56;
 const ID_MOTION: i32 = 57;
-const ID_ICONS_GROUP: i32 = 58;
+const ID_ICONS_LABEL: i32 = 58;
 const ID_ICONS_HINT: i32 = 59;
 /** The second-icon checkboxes: their providers and names, in the order they are shown */
 const ID_ALT: [i32; 3] = [60, 61, 62];
@@ -63,18 +65,37 @@ const ID_FOLD_LABEL: i32 = 72;
 const ID_FOLD: i32 = 73;
 const ID_FULL: i32 = 74;
 const ID_STARTUP: i32 = 75;
-// Always shown
+// The settings' sections
 const ID_STATUS: i32 = 14;
-/** Save is the default button (Enter, on the Connection tab), Close the cancel one (Esc) */
+/** Save is the default button (Enter, in Connection); Esc closes the window */
 const ID_SAVE: i32 = IDOK.0;
 const ID_CLOSE: i32 = IDCANCEL.0;
+/** A checkbox's text is a label of its own (its colour follows the window's light or dark): its id is the box's plus this */
+const LABEL: i32 = 1000;
 
-const WIDTH: i32 = 540;
-const HEIGHT: i32 = 500;
-const STYLE: WINDOW_STYLE =
-    WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
+const WIDTH: i32 = 860;
+const HEIGHT: i32 = 600;
+/** The sidebar's width */
+const SIDE: i32 = 200;
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(
+    WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_CLIPCHILDREN.0,
+);
 
-const TABS: [&str; 4] = ["Connection", "Placement", "Appearance", "Behavior"];
+/** The pages: the Overview, then the settings' sections */
+const OVERVIEW: usize = 0;
+const CONNECTION: usize = 1;
+const APPEARANCE: usize = 3;
+/** The sidebar's entries: name, page (None: a heading) and top, at 96 DPI */
+const NAV: [(&str, Option<usize>, i32); 6] = [
+    ("Overview", Some(OVERVIEW), 64),
+    ("Settings", None, 112),
+    ("Connection", Some(CONNECTION), 136),
+    ("Placement", Some(2), 170),
+    ("Appearance", Some(APPEARANCE), 204),
+    ("Behavior", Some(4), 238),
+];
+const NAV_H: i32 = 32;
+
 const SIZES: [(&str, Size); 3] = [
     ("Small", Size::Small),
     ("Normal", Size::Normal),
@@ -103,9 +124,10 @@ const DELAYS: [(&str, FoldDelay); 3] = [
 
 thread_local! {
     static HWND_NOW: Cell<isize> = const { Cell::new(0) };
+    static OVERVIEW_NOW: Cell<isize> = const { Cell::new(0) };
     static FONTS: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
-    /** The tabs' page colour, for the labels and boxes that sit on it */
-    static PANE: Cell<isize> = const { Cell::new(0) };
+    /** The window's background and the fields' (in the dark) */
+    static BRUSHES: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
     static PAGE: Cell<usize> = const { Cell::new(0) };
     /** The screens' device names, in the order of the screen list ("" for automatic) */
     static SCREENS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -115,9 +137,14 @@ thread_local! {
     static LOADING: Cell<bool> = const { Cell::new(false) };
 }
 
-/** The settings window while it is open (the message loop hands it the keyboard: Tab, Enter, Esc) */
+/** The window while it is open (the message loop hands it the keyboard: Tab, Enter, Esc) */
 pub fn hwnd() -> Option<HWND> {
     let h = HWND_NOW.with(Cell::get);
+    (h != 0).then_some(HWND(h as *mut _))
+}
+
+fn overview() -> Option<HWND> {
+    let h = OVERVIEW_NOW.with(Cell::get);
     (h != 0).then_some(HWND(h as *mut _))
 }
 
@@ -127,6 +154,15 @@ fn wide(s: &str) -> Vec<u16> {
 
 fn item(dlg: HWND, id: i32) -> HWND {
     unsafe { GetDlgItem(Some(dlg), id).unwrap_or_default() }
+}
+
+/** A control and, for a checkbox, its label */
+fn with_label(dlg: HWND, id: i32, f: impl Fn(HWND)) {
+    f(item(dlg, id));
+    let label = item(dlg, id + LABEL);
+    if !label.is_invalid() {
+        f(label);
+    }
 }
 
 fn send(dlg: HWND, id: i32, msg: u32, wp: usize, lp: isize) -> isize {
@@ -249,7 +285,7 @@ fn load_screens(dlg: HWND, display: &str) {
     SCREENS.with(|s| *s.borrow_mut() = keys);
 }
 
-/** Fills the placement, appearance and behavior tabs from the prefs */
+/** Fills the placement, appearance and behavior sections from the prefs */
 fn load_prefs(dlg: HWND) {
     LOADING.with(|l| l.set(true));
     let p = crate::prefs();
@@ -279,12 +315,12 @@ fn load_icons(dlg: HWND, p: &Prefs) {
     let any = has.contains(&true);
     for (n, provider) in ALT_PROVIDERS.into_iter().enumerate() {
         check(dlg, ID_ALT[n], has[n] && p.alt_icons.contains(&provider));
-        unsafe {
-            let _ = EnableWindow(item(dlg, ID_ALT[n]), has[n]);
-            // None to choose: the boxes aren't shown, only where to put the icons
-            let shown = any && PAGE.with(Cell::get) == 2;
-            let _ = ShowWindow(item(dlg, ID_ALT[n]), if shown { SW_SHOW } else { SW_HIDE });
-        }
+        // None to choose: the boxes aren't shown, only where to put the icons
+        let shown = any && PAGE.with(Cell::get) == APPEARANCE;
+        with_label(dlg, ID_ALT[n], |h| unsafe {
+            let _ = EnableWindow(h, has[n]);
+            let _ = ShowWindow(h, if shown { SW_SHOW } else { SW_HIDE });
+        });
     }
     let folder =
         crate::art::folder().map_or_else(String::new, |d| d.join("alt").display().to_string());
@@ -302,9 +338,9 @@ fn load_icons(dlg: HWND, p: &Prefs) {
 /** The glass's choices only matter with the Liquid Glass theme */
 fn enable_glass(dlg: HWND, on: bool) {
     for id in [ID_BACKDROP, ID_BACKDROP_HINT, ID_TINT_LABEL, ID_TINT] {
-        unsafe {
-            let _ = EnableWindow(item(dlg, id), on);
-        }
+        with_label(dlg, id, |h| unsafe {
+            let _ = EnableWindow(h, on);
+        });
     }
 }
 
@@ -343,8 +379,8 @@ fn prefs_shown(dlg: HWND) -> Prefs {
     }
 }
 
-/** A change on the placement, appearance or behavior tab: shown at once, and saved unless `write` is false (the slider while it
- * is being dragged) */
+/** A change in placement, appearance or behavior: shown at once, and saved unless `write` is false (the slider while it is
+ * being dragged) */
 fn take_prefs(dlg: HWND, write: bool) {
     if LOADING.with(Cell::get) {
         return;
@@ -359,11 +395,18 @@ fn take_prefs(dlg: HWND, write: bool) {
             &format!("{e}: shown until Headroom ends, but not saved."),
         ),
     }
+    // The theme, or the icons, may have changed
+    apply_theme(dlg);
+    crate::details::changed();
 }
 
 fn command(dlg: HWND, id: i32, code: u32) {
     match id {
-        ID_SAVE if PAGE.with(Cell::get) == 0 => {
+        // A checkbox's label: as a click on its box
+        _ if id > LABEL && code == STN_CLICKED => {
+            send(dlg, id - LABEL, BM_CLICK, 0, 0);
+        }
+        ID_SAVE if PAGE.with(Cell::get) == CONNECTION => {
             let url = get_text(dlg, ID_URL);
             // Out of the field at once: it never stays in the window, whether the save works or not
             let token = get_text(dlg, ID_TOKEN);
@@ -414,28 +457,176 @@ fn command(dlg: HWND, id: i32, code: u32) {
     }
 }
 
-/** Shows one tab's controls (and hides the others') */
+/** Shows one page: the Overview, or a section's controls (and hides the others') */
 fn show_page(dlg: HWND, page: usize) {
     PAGE.with(|p| p.set(page));
     let any_alt = ALT_HAS.with(Cell::get).contains(&true);
     for c in controls() {
-        if let Some(on) = c.page {
-            // The second-icon boxes only when there is a second icon to choose
-            let shown = on == page && (any_alt || !ID_ALT.contains(&c.id));
-            unsafe {
-                let _ = ShowWindow(item(dlg, c.id), if shown { SW_SHOW } else { SW_HIDE });
-            }
+        // The second-icon boxes only when there is a second icon to choose
+        let shown = c.page.is_some_and(|p| p == page) && (any_alt || !ID_ALT.contains(&c.id))
+            || c.page.is_none() && page != OVERVIEW;
+        with_label(dlg, c.id, |h| unsafe {
+            let _ = ShowWindow(h, if shown { SW_SHOW } else { SW_HIDE });
+        });
+    }
+    if let Some(o) = overview() {
+        unsafe {
+            let _ = ShowWindow(o, if page == OVERVIEW { SW_SHOW } else { SW_HIDE });
         }
     }
     set_text(
         dlg,
         ID_STATUS,
-        if page == 0 {
+        if page == CONNECTION {
             ""
         } else {
             "Changes here are shown and saved at once."
         },
     );
+    unsafe {
+        // The sidebar's selection
+        let _ = InvalidateRect(Some(dlg), None, true);
+    }
+}
+
+/** The window's own light or dark: the title bar, the controls' look, the brushes they are drawn with */
+fn apply_theme(dlg: HWND) {
+    let dark = crate::details::dark();
+    let c = crate::details::colors();
+    unsafe {
+        let on = BOOL::from(dark);
+        let _ = DwmSetWindowAttribute(
+            dlg,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &on as *const BOOL as *const _,
+            std::mem::size_of::<BOOL>() as u32,
+        );
+        for ctl in controls() {
+            let look = match (dark, ctl.class) {
+                (false, _) => None,
+                (true, c) if c == w!("EDIT") || c == w!("COMBOBOX") => Some(w!("DarkMode_CFD")),
+                (true, c) if c == w!("BUTTON") => Some(w!("DarkMode_Explorer")),
+                _ => None,
+            };
+            let h = item(dlg, ctl.id);
+            let _ = match look {
+                Some(l) => SetWindowTheme(h, l, PCWSTR::null()),
+                None => SetWindowTheme(h, PCWSTR::null(), PCWSTR::null()),
+            };
+        }
+        let (old_bg, old_field) = BRUSHES.with(|b| {
+            b.replace((
+                CreateSolidBrush(crate::details::colorref(c.bg)).0 as isize,
+                CreateSolidBrush(crate::details::colorref(c.field)).0 as isize,
+            ))
+        });
+        for b in [old_bg, old_field] {
+            if b != 0 {
+                let _ = DeleteObject(HGDIOBJ(b as *mut _));
+            }
+        }
+        if let Some(o) = overview() {
+            crate::details::set_theme(o);
+        }
+        let _ = RedrawWindow(
+            Some(dlg),
+            None,
+            None,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME,
+        );
+    }
+}
+
+/** The sidebar: Headroom's icon and name, then the pages, the selected one marked */
+fn paint_sidebar(dlg: HWND, dc: HDC) {
+    let c = crate::details::colors();
+    let dpi = unsafe { GetDpiForWindow(dlg) }.max(96) as i32;
+    let s = |v: i32| v * dpi / 96;
+    let (body, head) = FONTS.with(Cell::get);
+    let page = PAGE.with(Cell::get);
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetClientRect(dlg, &mut r);
+        let side = CreateSolidBrush(crate::details::colorref(c.side));
+        FillRect(
+            dc,
+            &RECT {
+                right: s(SIDE),
+                ..r
+            },
+            side,
+        );
+        let _ = DeleteObject(side.into());
+        SetBkMode(dc, TRANSPARENT);
+        if let Ok(icon) = crate::ringicon::make(s(22), crate::ringicon::percent(None)) {
+            let _ = DrawIconEx(dc, s(20), s(20), icon, s(22), s(22), 0, None, DI_NORMAL);
+            let _ = DestroyIcon(icon);
+        }
+        let text = |s_: &str, rect: RECT, font: isize, hex: &str| {
+            let old = SelectObject(dc, HGDIOBJ(font as *mut _));
+            SetTextColor(dc, crate::details::colorref(hex));
+            let mut t: Vec<u16> = s_.encode_utf16().collect();
+            let mut r = rect;
+            DrawTextW(
+                dc,
+                &mut t,
+                &mut r,
+                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+            );
+            SelectObject(dc, old);
+        };
+        text(
+            "Headroom",
+            RECT {
+                left: s(50),
+                top: s(18),
+                right: s(SIDE - 10),
+                bottom: s(44),
+            },
+            head,
+            c.ink,
+        );
+        for (name, p, top) in NAV {
+            let row = RECT {
+                left: s(10),
+                top: s(top),
+                right: s(SIDE - 10),
+                bottom: s(top + NAV_H),
+            };
+            match p {
+                Some(p) => {
+                    if p == page {
+                        let sel = CreateSolidBrush(crate::details::colorref(c.selected));
+                        let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+                        let old = SelectObject(dc, sel.into());
+                        let _ =
+                            RoundRect(dc, row.left, row.top, row.right, row.bottom, s(10), s(10));
+                        SelectObject(dc, old);
+                        SelectObject(dc, pen);
+                        let _ = DeleteObject(sel.into());
+                    }
+                    text(
+                        name,
+                        RECT {
+                            left: row.left + s(12),
+                            ..row
+                        },
+                        if p == page { head } else { body },
+                        c.ink,
+                    );
+                }
+                None => text(
+                    name,
+                    RECT {
+                        left: row.left + s(12),
+                        ..row
+                    },
+                    body,
+                    c.sub,
+                ),
+            }
+        }
+    }
 }
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -447,24 +638,37 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 command(hwnd, id, code);
                 LRESULT(0)
             }
-            WM_NOTIFY => {
-                let hdr = &*(lp.0 as *const NMHDR);
-                if hdr.idFrom == ID_TABS as usize && hdr.code == TCN_SELCHANGE {
-                    let page = send(hwnd, ID_TABS, TCM_GETCURSEL, 0, 0);
-                    show_page(hwnd, usize::try_from(page).unwrap_or(0));
-                }
-                LRESULT(0)
-            }
-            // The window in the tabs' page colour, so what is drawn over it (group boxes, labels) matches the page
             WM_ERASEBKGND => {
-                let pane = PANE.with(Cell::get);
-                if pane == 0 {
+                let bg = BRUSHES.with(Cell::get).0;
+                if bg == 0 {
                     return DefWindowProcW(hwnd, msg, wp, lp);
                 }
                 let mut r = RECT::default();
                 let _ = GetClientRect(hwnd, &mut r);
-                FillRect(HDC(wp.0 as *mut _), &r, HBRUSH(pane as *mut _));
+                FillRect(HDC(wp.0 as *mut _), &r, HBRUSH(bg as *mut _));
                 LRESULT(1)
+            }
+            WM_PAINT => {
+                let mut ps = PAINTSTRUCT::default();
+                let dc = BeginPaint(hwnd, &mut ps);
+                paint_sidebar(hwnd, dc);
+                let _ = EndPaint(hwnd, &ps);
+                LRESULT(0)
+            }
+            // A click in the sidebar opens that page
+            WM_LBUTTONDOWN => {
+                let dpi = GetDpiForWindow(hwnd).max(96) as i32;
+                let x = (lp.0 & 0xffff) as u16 as i16 as i32 * 96 / dpi;
+                let y = ((lp.0 >> 16) & 0xffff) as u16 as i16 as i32 * 96 / dpi;
+                if x < SIDE {
+                    let hit = NAV
+                        .iter()
+                        .find_map(|(_, p, top)| p.filter(|_| y >= *top && y < top + NAV_H));
+                    if let Some(page) = hit {
+                        show_page(hwnd, page);
+                    }
+                }
+                LRESULT(0)
             }
             // The position slider: shown as it moves, saved when it is let go
             WM_HSCROLL => {
@@ -481,11 +685,18 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LOADING.with(|l| l.set(false));
                 LRESULT(0)
             }
-            // The labels on the window's own background
-            WM_CTLCOLORSTATIC => {
+            // Windows' apps turned light or dark: the window follows when its theme is System
+            WM_SETTINGCHANGE => {
+                apply_theme(hwnd);
+                crate::details::changed();
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            // Labels and checkboxes on the window's background, in its colours
+            WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+                let c = crate::details::colors();
                 let dc = HDC(wp.0 as *mut _);
                 SetBkMode(dc, TRANSPARENT);
-                let control = HWND(lp.0 as *mut _);
+                let id = GetDlgCtrlID(HWND(lp.0 as *mut _));
                 let hint = [
                     ID_URL_HINT,
                     ID_TOKEN_HINT,
@@ -496,15 +707,25 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     ID_POS_MID,
                     ID_POS_BOTTOM,
                 ]
-                .contains(&GetDlgCtrlID(control));
-                SetTextColor(dc, COLORREF(if hint { 0x0070_6e6e } else { 0x0000_0000 }));
-                // The tabs' page colour, which the whole window has (group boxes draw the window's background inside them)
-                let pane = PANE.with(Cell::get);
-                if pane != 0 {
-                    LRESULT(pane)
+                .contains(&id);
+                SetTextColor(
+                    dc,
+                    crate::details::colorref(if hint { c.sub } else { c.ink }),
+                );
+                let bg = BRUSHES.with(Cell::get).0;
+                if bg != 0 {
+                    LRESULT(bg)
                 } else {
                     LRESULT(GetSysColorBrush(COLOR_WINDOW).0 as isize)
                 }
+            }
+            // The fields and the lists in the dark
+            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX if crate::details::dark() => {
+                let c = crate::details::colors();
+                let dc = HDC(wp.0 as *mut _);
+                SetTextColor(dc, crate::details::colorref(c.ink));
+                SetBkColor(dc, crate::details::colorref(c.field));
+                LRESULT(BRUSHES.with(Cell::get).1)
             }
             // Moved to a screen of another scale: the suggested size, then the controls and fonts at the new DPI
             WM_DPICHANGED => {
@@ -527,12 +748,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_DESTROY => {
                 HWND_NOW.with(|h| h.set(0));
-                let pane = PANE.with(|p| p.replace(0));
-                if pane != 0 {
-                    let _ = DeleteObject(HGDIOBJ(pane as *mut _));
-                }
+                OVERVIEW_NOW.with(|h| h.set(0));
                 let (a, b) = FONTS.with(Cell::take);
-                for f in [a, b] {
+                let (c, d) = BRUSHES.with(Cell::take);
+                for f in [a, b, c, d] {
                     if f != 0 {
                         let _ = DeleteObject(HGDIOBJ(f as *mut _));
                     }
@@ -565,59 +784,38 @@ fn fonts(dpi: u32) -> (HFONT, HFONT) {
     }
 }
 
-/** A brush of the colour the tabs' page is drawn in (the visual style's, else the classic face colour) */
-fn pane_brush(tabs: HWND) -> HBRUSH {
-    unsafe {
-        let mut color = GetSysColor(COLOR_BTNFACE);
-        let theme = OpenThemeData(Some(tabs), w!("TAB"));
-        if !theme.is_invalid() {
-            let screen = GetDC(None);
-            let mem = CreateCompatibleDC(Some(screen));
-            let bitmap = CreateCompatibleBitmap(screen, 40, 40);
-            let old = SelectObject(mem, bitmap.into());
-            let r = RECT {
-                left: 0,
-                top: 0,
-                right: 40,
-                bottom: 40,
-            };
-            if DrawThemeBackground(theme, mem, TABP_PANE.0, 0, &r, None).is_ok() {
-                let c = GetPixel(mem, 20, 20);
-                if c.0 != CLR_INVALID {
-                    color = c.0;
-                }
-            }
-            SelectObject(mem, old);
-            let _ = DeleteObject(bitmap.into());
-            let _ = DeleteDC(mem);
-            ReleaseDC(None, screen);
-            let _ = CloseThemeData(theme);
-        }
-        CreateSolidBrush(COLORREF(color))
-    }
-}
-
-/** Opens the settings (or brings them to the front) */
-pub fn open() {
+/** Opens Headroom's window at a page (or brings it to the front there) */
+fn open_at(page: usize) {
     if let Some(h) = hwnd() {
         // The icon folder read again, as when it opens
         LOADING.with(|l| l.set(true));
         load_icons(h, &crate::prefs());
         LOADING.with(|l| l.set(false));
         crate::notch::post_place();
+        show_page(h, page);
         unsafe {
             let _ = ShowWindow(h, SW_RESTORE);
             let _ = SetForegroundWindow(h);
         }
         return;
     }
-    if let Err(e) = build() {
+    if let Err(e) = build(page) {
         eprintln!("settings: {e}");
     }
 }
 
-/** One control of the window: its class, text, style, id, place (at 96 DPI), tab (None: always shown) and whether it heads a
- * choice (bold) */
+/** Opens the settings (Connection) */
+pub fn open() {
+    open_at(CONNECTION);
+}
+
+/** Opens the Overview */
+pub fn open_overview() {
+    open_at(OVERVIEW);
+}
+
+/** One control of the window: its class, text, style, id, place (at 96 DPI), section (None: every section) and whether it heads
+ * a choice (bold). A checkbox's text goes in a label of its own beside the box */
 struct Control {
     class: PCWSTR,
     text: &'static str,
@@ -626,18 +824,18 @@ struct Control {
     rect: (i32, i32, i32, i32),
     page: Option<usize>,
     head: bool,
+    checkbox: bool,
 }
 
-/** The tab's content: from here, this wide */
-const X: i32 = 32;
-const CW: i32 = WIDTH - 64;
+/** A section's content: from here, this wide */
+const X: i32 = SIDE + 32;
+const CW: i32 = WIDTH - SIDE - 64;
 const LEAD: &str = "Shows the usage limits your Headroom server has. It reads the server every 5 minutes at most, and never touches Claude, Codex or Gemini itself.";
 const BACKDROP_HINT: &str = "While the notch is open it reads the part of the screen right behind it, in memory only: nothing is saved or sent. While this is on, screenshots and recordings leave the notch out. Off, it only looks like glass.";
 
 fn controls() -> Vec<Control> {
     let tab = WS_TABSTOP.0;
     let list = CBS_DROPDOWNLIST as u32 | WS_VSCROLL.0 | tab;
-    let check = BS_AUTOCHECKBOX as u32 | tab;
     let c = |class, text, style, id, rect, page: usize| Control {
         class,
         text,
@@ -646,175 +844,136 @@ fn controls() -> Vec<Control> {
         rect,
         page: Some(page),
         head: false,
+        checkbox: false,
     };
     let head = |text, id, rect, page| Control {
         head: true,
         ..c(w!("STATIC"), text, 0, id, rect, page)
     };
     let label = |text, id, rect, page| c(w!("STATIC"), text, 0, id, rect, page);
+    let check = |text, id, rect, page| Control {
+        checkbox: true,
+        ..c(
+            w!("BUTTON"),
+            text,
+            BS_AUTOCHECKBOX as u32 | tab,
+            id,
+            rect,
+            page,
+        )
+    };
     vec![
-        Control {
-            page: None,
-            ..c(w!("SysTabControl32"), "", WS_CLIPSIBLINGS.0 | tab, ID_TABS, (12, 12, WIDTH - 24, 410), 0)
-        },
         // Connection
-        label(LEAD, ID_LEAD, (X, 52, CW, 36), 0),
-        head("Server", ID_URL_LABEL, (X, 98, CW, 18), 0),
-        c(w!("EDIT"), "", ES_AUTOHSCROLL as u32 | tab, ID_URL, (X, 118, CW, 24), 0),
+        label(LEAD, ID_LEAD, (X, 28, CW, 36), 1),
+        head("Server", ID_URL_LABEL, (X, 78, CW, 18), 1),
+        c(w!("EDIT"), "", ES_AUTOHSCROLL as u32 | tab, ID_URL, (X, 98, CW, 24), 1),
         label(
             "The https:// address of your Worker, with the host name only.",
             ID_URL_HINT,
-            (X, 146, CW, 18),
-            0,
+            (X, 126, CW, 18),
+            1,
         ),
-        head("Read token", ID_TOKEN_LABEL, (X, 176, CW, 18), 0),
+        head("Read token", ID_TOKEN_LABEL, (X, 156, CW, 18), 1),
         c(
             w!("EDIT"),
             "",
             (ES_AUTOHSCROLL | ES_PASSWORD) as u32 | tab,
             ID_TOKEN,
-            (X, 196, CW, 24),
-            0,
+            (X, 176, CW, 24),
+            1,
         ),
-        label("", ID_TOKEN_HINT, (X, 224, CW, 34), 0),
-        c(
-            w!("BUTTON"),
-            "Show sample data instead of the server",
-            check,
-            ID_DEMO,
-            (X, 266, CW, 22),
-            0,
-        ),
-        c(w!("BUTTON"), "Save", BS_DEFPUSHBUTTON as u32 | tab, ID_SAVE, (X, 306, 96, 28), 0),
+        label("", ID_TOKEN_HINT, (X, 204, CW, 34), 1),
+        check("Show sample data instead of the server", ID_DEMO, (X, 246, CW, 22), 1),
+        c(w!("BUTTON"), "Save", BS_DEFPUSHBUTTON as u32 | tab, ID_SAVE, (X, 286, 96, 28), 1),
         c(
             w!("BUTTON"),
             "Remove token",
             BS_PUSHBUTTON as u32 | tab,
             ID_REMOVE,
-            (X + 104, 306, 120, 28),
-            0,
+            (X + 104, 286, 120, 28),
+            1,
         ),
         // Placement
-        head("Screen", ID_SCREEN_LABEL, (X, 56, CW, 18), 1),
-        c(w!("COMBOBOX"), "", list, ID_SCREEN, (X, 76, CW, 240), 1),
+        head("Screen", ID_SCREEN_LABEL, (X, 32, CW, 18), 2),
+        c(w!("COMBOBOX"), "", list, ID_SCREEN, (X, 52, CW, 240), 2),
         label(
             "On the automatic one the pointer stops at the notch's edge, as no screen is right of it.",
             ID_SCREEN_HINT,
-            (X, 106, CW, 34),
-            1,
+            (X, 82, CW, 34),
+            2,
         ),
-        head("Position on the edge", ID_POS_LABEL, (X, 150, CW, 18), 1),
+        head("Position on the edge", ID_POS_LABEL, (X, 126, CW, 18), 2),
         c(
             w!("msctls_trackbar32"),
             "",
             (TBS_HORZ | TBS_AUTOTICKS) | tab,
             ID_POS,
-            (X - 6, 170, CW + 12, 32),
-            1,
+            (X - 6, 146, CW + 12, 32),
+            2,
         ),
-        label("Top", ID_POS_TOP, (X, 204, 80, 18), 1),
+        label("Top", ID_POS_TOP, (X, 180, 80, 18), 2),
         Control {
             style: SS_CENTER,
-            ..label("Middle", ID_POS_MID, (X + CW / 2 - 40, 204, 80, 18), 1)
+            ..label("Middle", ID_POS_MID, (X + CW / 2 - 40, 180, 80, 18), 2)
         },
         Control {
             style: SS_RIGHT,
-            ..label("Bottom", ID_POS_BOTTOM, (X + CW - 80, 204, 80, 18), 1)
+            ..label("Bottom", ID_POS_BOTTOM, (X + CW - 80, 180, 80, 18), 2)
         },
-        head("Size", ID_SIZE_LABEL, (X, 240, CW, 18), 1),
-        c(w!("COMBOBOX"), "", list, ID_SIZE, (X, 260, 200, 200), 1),
+        head("Size", ID_SIZE_LABEL, (X, 216, CW, 18), 2),
+        c(w!("COMBOBOX"), "", list, ID_SIZE, (X, 236, 200, 200), 2),
         // Appearance
-        head("Theme", ID_THEME_LABEL, (X, 56, CW, 18), 2),
-        c(w!("COMBOBOX"), "", list, ID_THEME, (X, 76, 280, 200), 2),
-        c(
-            w!("BUTTON"),
-            "Liquid Glass",
-            BS_GROUPBOX as u32,
-            ID_GLASS_GROUP,
-            (X, 118, CW, 150),
-            2,
-        ),
-        c(
-            w!("BUTTON"),
-            "Blur and bend what is behind it",
-            check,
-            ID_BACKDROP,
-            (X + 16, 142, CW - 32, 22),
-            2,
-        ),
-        label(BACKDROP_HINT, ID_BACKDROP_HINT, (X + 34, 166, CW - 50, 52), 2),
-        label("Tint", ID_TINT_LABEL, (X + 16, 228, 60, 18), 2),
-        c(w!("COMBOBOX"), "", list, ID_TINT, (X + 80, 224, 160, 200), 2),
-        c(
-            w!("BUTTON"),
+        head("Theme", ID_THEME_LABEL, (X, 32, CW, 18), 3),
+        c(w!("COMBOBOX"), "", list, ID_THEME, (X, 52, 280, 200), 3),
+        head("Liquid Glass", ID_GLASS_LABEL, (X, 98, CW, 18), 3),
+        check("Blur and bend what is behind it", ID_BACKDROP, (X, 120, CW, 22), 3),
+        label(BACKDROP_HINT, ID_BACKDROP_HINT, (X + 24, 144, CW - 24, 52), 3),
+        label("Tint", ID_TINT_LABEL, (X, 206, 60, 18), 3),
+        c(w!("COMBOBOX"), "", list, ID_TINT, (X + 64, 202, 160, 200), 3),
+        check(
             "Animations (opening, folding and moving the card)",
-            check,
             ID_MOTION,
-            (X, 284, CW, 22),
-            2,
+            (X, 246, CW, 22),
+            3,
         ),
-        c(
-            w!("BUTTON"),
-            "Icons",
-            BS_GROUPBOX as u32,
-            ID_ICONS_GROUP,
-            (X, 312, CW, 98),
-            2,
-        ),
-        label("", ID_ICONS_HINT, (X + 16, 334, CW - 32, 34), 2),
-        c(w!("BUTTON"), ALT_NAMES[0], check, ID_ALT[0], (X + 16, 372, 120, 22), 2),
-        c(w!("BUTTON"), ALT_NAMES[1], check, ID_ALT[1], (X + 146, 372, 120, 22), 2),
-        c(w!("BUTTON"), ALT_NAMES[2], check, ID_ALT[2], (X + 276, 372, 120, 22), 2),
+        head("Icons", ID_ICONS_LABEL, (X, 288, CW, 18), 3),
+        label("", ID_ICONS_HINT, (X, 310, CW, 34), 3),
+        check(ALT_NAMES[0], ID_ALT[0], (X, 348, 120, 22), 3),
+        check(ALT_NAMES[1], ID_ALT[1], (X + 130, 348, 120, 22), 3),
+        check(ALT_NAMES[2], ID_ALT[2], (X + 260, 348, 120, 22), 3),
         // Behavior
-        head("Open the notch", ID_OPEN_LABEL, (X, 56, CW, 18), 3),
-        c(w!("COMBOBOX"), "", list, ID_OPEN, (X, 76, 300, 200), 3),
-        head("Fold it after the pointer leaves", ID_FOLD_LABEL, (X, 118, CW, 18), 3),
-        c(w!("COMBOBOX"), "", list, ID_FOLD, (X, 138, 300, 200), 3),
-        c(
-            w!("BUTTON"),
+        head("Open the notch", ID_OPEN_LABEL, (X, 32, CW, 18), 4),
+        c(w!("COMBOBOX"), "", list, ID_OPEN, (X, 52, 300, 200), 4),
+        head("Fold it after the pointer leaves", ID_FOLD_LABEL, (X, 94, CW, 18), 4),
+        c(w!("COMBOBOX"), "", list, ID_FOLD, (X, 114, 300, 200), 4),
+        check(
             "Hide it while a full-screen app (a game, a video) is in front",
-            check,
             ID_FULL,
-            (X, 184, CW, 22),
-            3,
+            (X, 160, CW, 22),
+            4,
         ),
-        c(
-            w!("BUTTON"),
+        check(
             "Start Headroom when you sign in to Windows",
-            check,
             ID_STARTUP,
-            (X, 214, CW, 22),
-            3,
+            (X, 190, CW, 22),
+            4,
         ),
-        // Always shown
+        // In every section
         Control {
             page: None,
-            ..label("", ID_STATUS, (20, 434, WIDTH - 150, 40), 0)
-        },
-        Control {
-            page: None,
-            ..c(
-                w!("BUTTON"),
-                "Close",
-                BS_PUSHBUTTON as u32 | tab,
-                ID_CLOSE,
-                (WIDTH - 116, 438, 96, 28),
-                0,
-            )
+            ..label("", ID_STATUS, (X, HEIGHT - 52, CW, 36), 1)
         },
     ]
 }
 
-/** Places and sizes the controls and sets their fonts for a DPI (at the start, and when the window moves to a screen of another
- * scale) */
+/** Places and sizes the controls (a checkbox's box, then its label) and the Overview, and sets their fonts for a DPI (at the
+ * start, and when the window moves to a screen of another scale) */
 fn lay_out(dlg: HWND, dpi: u32) {
     let s = |v: i32| v * dpi as i32 / 96;
     let (body, head) = fonts(dpi);
     let (old_body, old_head) = FONTS.with(|f| f.replace((body.0 as isize, head.0 as isize)));
     unsafe {
-        for c in controls() {
-            let h = item(dlg, c.id);
-            let (x, y, cw, ch) = c.rect;
+        let place = |h: HWND, x: i32, y: i32, cw: i32, ch: i32, font: HFONT| {
             let _ = SetWindowPos(
                 h,
                 None,
@@ -824,12 +983,41 @@ fn lay_out(dlg: HWND, dpi: u32) {
                 s(ch),
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            let font = if c.head { head } else { body };
             SendMessageW(
                 h,
                 WM_SETFONT,
                 Some(WPARAM(font.0 as usize)),
                 Some(LPARAM(1)),
+            );
+        };
+        for c in controls() {
+            let (x, y, cw, ch) = c.rect;
+            let font = if c.head { head } else { body };
+            if c.checkbox {
+                place(item(dlg, c.id), x, y, 20, ch, font);
+                place(
+                    item(dlg, c.id + LABEL),
+                    x + 24,
+                    y + 2,
+                    cw - 24,
+                    ch - 2,
+                    font,
+                );
+            } else {
+                place(item(dlg, c.id), x, y, cw, ch, font);
+            }
+        }
+        if let Some(o) = overview() {
+            let mut r = RECT::default();
+            let _ = GetClientRect(dlg, &mut r);
+            let _ = SetWindowPos(
+                o,
+                None,
+                s(SIDE),
+                0,
+                r.right - s(SIDE),
+                r.bottom,
+                SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }
         for f in [old_body, old_head] {
@@ -837,10 +1025,11 @@ fn lay_out(dlg: HWND, dpi: u32) {
                 let _ = DeleteObject(HGDIOBJ(f as *mut _));
             }
         }
+        let _ = InvalidateRect(Some(dlg), None, true);
     }
 }
 
-fn build() -> Result<()> {
+fn build(page: usize) -> Result<()> {
     unsafe {
         let hinst = GetModuleHandleW(None)?;
         let class = w!("HeadroomSettings");
@@ -856,7 +1045,7 @@ fn build() -> Result<()> {
         let dlg = CreateWindowExW(
             WS_EX_CONTROLPARENT,
             class,
-            w!("Headroom Settings"),
+            w!("Headroom"),
             STYLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -903,69 +1092,52 @@ fn build() -> Result<()> {
             place(dpi);
         }
         for c in controls() {
-            let t = wide(c.text);
-            let ex = if c.class == w!("EDIT") {
-                WS_EX_CLIENTEDGE
+            let create = |text: &str, class: PCWSTR, style: u32, id: i32| {
+                let t = wide(text);
+                let ex = if class == w!("EDIT") {
+                    WS_EX_CLIENTEDGE
+                } else {
+                    WINDOW_EX_STYLE(0)
+                };
+                let _ = CreateWindowExW(
+                    ex,
+                    class,
+                    PCWSTR(t.as_ptr()),
+                    WINDOW_STYLE(style) | WS_CHILD,
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(dlg),
+                    Some(HMENU(id as isize as *mut _)),
+                    Some(hinst.into()),
+                    None,
+                );
+            };
+            if c.checkbox {
+                create("", c.class, c.style, c.id);
+                create(c.text, w!("STATIC"), SS_NOTIFY, c.id + LABEL);
             } else {
-                WINDOW_EX_STYLE(0)
-            };
-            let visible = if c.page.is_none_or(|p| p == 0) {
-                WS_VISIBLE
-            } else {
-                WINDOW_STYLE(0)
-            };
-            let _ = CreateWindowExW(
-                ex,
-                c.class,
-                PCWSTR(t.as_ptr()),
-                WINDOW_STYLE(c.style) | WS_CHILD | visible,
-                0,
-                0,
-                0,
-                0,
-                Some(dlg),
-                Some(HMENU(c.id as isize as *mut _)),
-                Some(hinst.into()),
-                None,
-            );
+                create(c.text, c.class, c.style, c.id);
+            }
         }
-        // The tabs, under the controls that sit on them
-        let tabs = item(dlg, ID_TABS);
-        for (n, name) in TABS.iter().enumerate() {
-            let mut text = wide(name);
-            let t = TCITEMW {
-                mask: TCIF_TEXT,
-                pszText: windows::core::PWSTR(text.as_mut_ptr()),
-                ..Default::default()
-            };
-            SendMessageW(
-                tabs,
-                TCM_INSERTITEMW,
-                Some(WPARAM(n)),
-                Some(LPARAM(&t as *const _ as isize)),
-            );
+        HWND_NOW.with(|h| h.set(dlg.0 as isize));
+        if let Ok(o) = crate::details::create(dlg) {
+            OVERVIEW_NOW.with(|h| h.set(o.0 as isize));
         }
-        let _ = SetWindowPos(
-            tabs,
-            Some(HWND_BOTTOM),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
-        PANE.with(|p| p.set(pane_brush(tabs).0 as isize));
+        apply_theme(dlg);
         lay_out(dlg, dpi);
         cue(dlg, ID_URL, "https://headroom.example.workers.dev");
-        HWND_NOW.with(|h| h.set(dlg.0 as isize));
-        PAGE.with(|p| p.set(0));
         load(dlg);
         load_prefs(dlg);
+        show_page(dlg, page);
         // The notch reads the icon folder again too (icons put there since are taken up)
         crate::notch::post_place();
         let _ = ShowWindow(dlg, SW_SHOW);
         let _ = SetForegroundWindow(dlg);
-        let _ = SetFocus(Some(item(dlg, ID_URL)));
+        if page == CONNECTION {
+            let _ = SetFocus(Some(item(dlg, ID_URL)));
+        }
     }
     Ok(())
 }

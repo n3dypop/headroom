@@ -113,6 +113,7 @@ pub struct Window {
     pub confidence: Option<&'static str>,
     pub fetched_at: Option<String>,
     pub resets_at: Option<String>,
+    pub rate_15m: Option<f64>,
     pub rate_60m: Option<f64>,
     pub rate_24h: Option<f64>,
     /** The rate the server's forecast used. None when the field is absent (an older server: no forecast is drawn) */
@@ -128,6 +129,8 @@ pub struct Provider {
     pub plan: Option<&'static str>,
     pub error_code: Option<&'static str>,
     pub blocked: Option<bool>,
+    /** The PC whose fetch the values came from (its name as registered on the server) */
+    pub collector: Option<String>,
     pub main_window_ids: Vec<String>,
     pub window_ids: Vec<String>,
     /** In the order of window_ids */
@@ -265,6 +268,15 @@ fn id_list(v: Option<&Value>) -> Option<Vec<String>> {
     (ids.len() <= MAX_WINDOWS).then_some(ids)
 }
 
+/** A PC's name as the server registers it: lowercase letters, digits and -, up to 32, not starting with - */
+fn collector_name(s: &str) -> bool {
+    let b = s.as_bytes();
+    (1..=32).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
 fn same_set(list: &[String], expected: &[&str]) -> bool {
     let seen: HashSet<&str> = list.iter().map(String::as_str).collect();
     seen.len() == list.len()
@@ -290,6 +302,7 @@ fn sanitize_window(w: &Value) -> Option<Window> {
         confidence: one_of(o.get("confidence"), &CONFIDENCES),
         fetched_at: text(o.get("fetched_at"), 40),
         resets_at: text(o.get("resets_at"), 40),
+        rate_15m: num(o.get("rate_15m")),
         rate_60m: num(o.get("rate_60m")),
         rate_24h: num(o.get("rate_24h")),
         rate_pace: o.contains_key("rate_pace").then(|| num(o.get("rate_pace"))),
@@ -342,6 +355,14 @@ fn sanitize_provider(p: Option<&Value>) -> Result<Option<Provider>, ()> {
             None
         } else {
             p.get("blocked").and_then(Value::as_bool)
+        },
+        collector: if denied {
+            None
+        } else {
+            p.get("collector")
+                .and_then(Value::as_str)
+                .filter(|c| collector_name(c))
+                .map(str::to_string)
         },
         main_window_ids: if denied { Vec::new() } else { main },
         window_ids: if denied { Vec::new() } else { all },
@@ -1259,6 +1280,480 @@ pub fn icon_level(cells: &[Cell]) -> Option<f64> {
     Some(lefts.iter().sum::<f64>() / lefts.len() as f64)
 }
 
+// ---- What the details window shows (the widget's details screen) ----
+
+const DETAIL_ERROR_NAMES: [(&str, &str); 2] = [
+    ("account_changed", "Paused: check the account"),
+    ("login_required", "Check the sign-in"),
+];
+const NOT_SET_UP: &str = "Not set up";
+const NOT_SET_UP_HINT: &str = "Not turned on on any PC, or no value sent yet. Gemini is on by default only on Windows 11 with a checked agy; elsewhere set enabled = true under [gemini] in config.toml, and set up Antigravity's statusLine (docs/install.md 2.8)";
+const DENIED_HINT: &str = "The service denied access, so fetching stopped on every PC. Check the account, then on a PC run the command headroom status shows (headroom collect --provider <name> --resume-access <stop>)";
+const SYMBOL_RESET: &str = "↻";
+const SYMBOL_RUNOUT: &str = "⚠\u{fe0e}";
+const SYMBOL_LASTS: &str = "✓";
+const SYMBOL_LIMIT: &str = "⊘";
+const SYMBOL_PACE: &str = "↗\u{fe0e}";
+const SYMBOL_RECENT: &str = "◔";
+const SYMBOL_UNKNOWN: &str = "…";
+
+/** What to do about a provider's error (its cause is on the PC that fetched it: headroom status there tells more) */
+fn error_hint(code: &str, provider: &str) -> String {
+    match code {
+        "access_denied" => DENIED_HINT.to_string(),
+        "account_changed" => format!("A PC paused fetching: it saw another account, or couldn't read what it knew of this one. Run headroom status on that PC to see which, before accepting anything there (headroom collect --provider {provider} --accept-account starts a new history)."),
+        "login_required" => "A PC needs the CLI signed in, or couldn't tell its account. Run headroom status on that PC to see which.".to_string(),
+        "not_installed" => "The CLI isn't found on the PC that fetches it.".to_string(),
+        "safety_stop" => "A PC paused fetching for safety. Run headroom status there to see why.".to_string(),
+        _ => "The last fetch failed, so the values shown (if any) are from before. Run headroom status on the PC to see why.".to_string(),
+    }
+}
+
+/** "45m", "3h", "3h 10m" below 48 hours, "3d", "3d 4h" beyond */
+fn format_duration(minutes: f64) -> String {
+    let m = js_round(minutes).max(0.0) as i64;
+    if m < 60 {
+        return format!("{m}m");
+    }
+    if m < 48 * 60 {
+        let (h, rest) = (m / 60, m % 60);
+        return if rest == 0 {
+            format!("{h}h")
+        } else {
+            format!("{h}h {rest}m")
+        };
+    }
+    let (d, h) = (m / 1440, (m % 1440) / 60);
+    if h == 0 {
+        format!("{d}d")
+    } else {
+        format!("{d}d {h}h")
+    }
+}
+
+/** "in 45m", "in 3h 10m", "in 3d" (days only beyond 48 hours) */
+fn in_text(minutes: f64) -> String {
+    if minutes >= 48.0 * 60.0 {
+        format!("in {}d", js_number(js_round(minutes / 1440.0)))
+    } else {
+        format!("in {}", format_duration(minutes))
+    }
+}
+
+/** A tile's time: the clock (24-hour) as the value, and under it the weekday beyond 24 hours and a tail */
+fn tile_time(date: f64, now: f64, tz: &TimeZone, tail: &str) -> (String, String) {
+    let Ok(t) = Timestamp::from_millisecond(date as i64) else {
+        return (String::new(), tail.to_string());
+    };
+    let z = t.to_zoned(tz.clone());
+    let main = format!("{:02}:{:02}", z.hour(), z.minute());
+    let day = if (date - now) / MINUTE > 24.0 * 60.0 {
+        ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+            [z.weekday().to_monday_zero_offset() as usize]
+    } else {
+        ""
+    };
+    let sub = [day, tail]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (main, sub)
+}
+
+/** A rate (%/h) with the widget's rounding; None if not measured */
+fn rate_number(rate: Option<f64>) -> Option<f64> {
+    let r = rate.filter(|r| r.is_finite() && *r >= 0.0)?;
+    Some(if r < 10.0 {
+        js_round(r * 10.0) / 10.0
+    } else {
+        js_round(r)
+    })
+}
+
+/** Text as JavaScript reads it as a condition: none and "" are false */
+fn truthy(s: &Option<String>) -> bool {
+    s.as_deref().is_some_and(|s| !s.is_empty())
+}
+
+/** The reset time, when it is still ahead */
+fn reset_date(s: &Shown, now: f64) -> Option<f64> {
+    if !truthy(&s.w.resets_at) || s.reset_passed {
+        return None;
+    }
+    let t = parse_time(s.w.resets_at.as_deref());
+    (t.is_finite() && t > now).then_some(t)
+}
+
+/** A limit not used yet: no reset time, nothing used */
+fn not_started(s: &Shown) -> bool {
+    !truthy(&s.w.resets_at) && !s.reset_passed && s.w.used_percent == 0.0
+}
+
+/** The worst case under the confidence: time to the limit at the faster of the forecast's rate and the last 15 minutes' */
+fn worst_text(s: &Shown, now: f64) -> String {
+    let w = &s.w;
+    if w.used_percent >= 100.0 {
+        return "worst: now".to_string();
+    }
+    let fetched = parse_time(w.fetched_at.as_deref());
+    let reset = parse_time(w.resets_at.as_deref());
+    if w.rate_pace.is_none() || !fetched.is_finite() {
+        return String::new();
+    }
+    let Some(pace) = pace_of(w) else {
+        return "worst: lasts".to_string();
+    };
+    let fast = w.rate_15m.filter(|r| r.is_finite()).unwrap_or(0.0);
+    let at = fetched + js_round(((100.0 - w.used_percent) / pace.max(fast)) * 3_600_000.0);
+    if reset.is_finite() && at >= reset {
+        return "worst: lasts".to_string();
+    }
+    let left = (at - now) / MINUTE;
+    if left < 1.0 {
+        "worst: now".to_string()
+    } else {
+        format!("worst: {}", format_duration(left))
+    }
+}
+
+/** One fact of a limit in the details: a caption led by its symbol, a value and one gray line */
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Tile {
+    pub caption: String,
+    pub main: String,
+    pub sub: String,
+    pub warn: bool,
+    /** Two columns wide (its line lists every rate) */
+    pub wide: bool,
+}
+
+fn tile(caption: &str, main: &str, sub: &str) -> Tile {
+    Tile {
+        caption: caption.to_string(),
+        main: main.to_string(),
+        sub: sub.to_string(),
+        warn: false,
+        wide: false,
+    }
+}
+
+/** The facts of one limit, in the widget's order: Reset, Forecast, Confidence, then Pace (wide) and Recent */
+fn detail_tiles(s: &Shown, now: f64, tz: &TimeZone) -> Vec<Tile> {
+    let w = &s.w;
+    let mut tiles = Vec::new();
+    let reset_caption = format!("{SYMBOL_RESET} Reset");
+    tiles.push(if let Some(reset) = reset_date(s, now) {
+        let (main, sub) = tile_time(reset, now, tz, &in_text((reset - now) / MINUTE));
+        tile(&reset_caption, &main, &sub)
+    } else if s.reset_passed {
+        tile(&reset_caption, "Passed", "shown as 0%")
+    } else if not_started(s) {
+        tile(&reset_caption, "Not started", "on first use")
+    } else {
+        tile(&reset_caption, "—", "unknown")
+    });
+    let p = projection_of(s, now);
+    tiles.push(if s.reset_passed {
+        tile("Forecast", "—", "next value")
+    } else if w.used_percent >= 100.0 {
+        tile(
+            &format!("{SYMBOL_LIMIT} Forecast"),
+            "At limit",
+            "until reset",
+        )
+    } else if let Some(Projection {
+        runs_out: true,
+        at: Some(at),
+        ..
+    }) = p
+    {
+        let (main, sub) = tile_time(at, now, tz, "runs out");
+        Tile {
+            warn: true,
+            ..tile(&format!("{SYMBOL_RUNOUT} Forecast"), &main, &sub)
+        }
+    } else if let Some(p) = p {
+        tile(
+            &format!("{SYMBOL_LASTS} Forecast"),
+            &format!("+{}%", js_number(js_round(p.consume))),
+            "by the reset",
+        )
+    } else if run_out_passed(s, now) {
+        Tile {
+            warn: true,
+            ..tile(
+                &format!("{SYMBOL_RUNOUT} Forecast"),
+                "Likely",
+                "at the limit",
+            )
+        }
+    } else {
+        let why = match w.confidence {
+            Some("insufficient") => "no data yet",
+            Some("low") => "uncertain",
+            _ => "unavailable",
+        };
+        tile("Forecast", "—", why)
+    });
+    tiles.push(match w.confidence {
+        Some(c) if !s.reset_passed => {
+            let name = match c {
+                "high" => "High",
+                "medium" => "Medium",
+                "low" => "Low",
+                _ => "Too little",
+            };
+            let sub = if matches!(c, "high" | "medium") {
+                worst_text(s, now)
+            } else {
+                "not drawn".to_string()
+            };
+            tile("Confidence", name, &sub)
+        }
+        _ => tile("Confidence", "—", "no forecast"),
+    });
+    let five = w.id.contains("five_hour");
+    let rates: Vec<(&str, f64)> = [("15m", w.rate_15m), ("1h", w.rate_60m), ("24h", w.rate_24h)]
+        .into_iter()
+        .filter_map(|(k, v)| rate_number(v).map(|r| (k, r)))
+        .collect();
+    let (first, second) = if five { ("1h", "24h") } else { ("24h", "1h") };
+    let lead = rates
+        .iter()
+        .find(|(k, _)| *k == first)
+        .or_else(|| rates.iter().find(|(k, _)| *k == second))
+        .or(rates.first())
+        .copied();
+    let pace_caption = format!("{SYMBOL_PACE} Pace");
+    tiles.push(match lead {
+        Some((k, r)) if !s.reset_passed => {
+            let mut parts = vec![format!("over {k}")];
+            parts.extend(
+                rates
+                    .iter()
+                    .filter(|(x, _)| *x != k)
+                    .map(|(x, v)| format!("{x} {}%/h", js_number(*v))),
+            );
+            Tile {
+                wide: true,
+                ..tile(
+                    &pace_caption,
+                    &format!("{}%/h", js_number(r)),
+                    &parts.join(" · "),
+                )
+            }
+        }
+        _ => Tile {
+            wide: true,
+            ..tile(&pace_caption, "—", "not measured")
+        },
+    });
+    let recent_caption = format!("{SYMBOL_RECENT} Recent");
+    tiles.push(match w.recent_consumed_percent {
+        Some(r) if !s.reset_passed && w.recent_quality != "unknown" => {
+            let approx = if w.recent_quality == "approx" {
+                "≈"
+            } else {
+                ""
+            };
+            let sub = match w.recent_minutes.filter(|m| *m != 0.0 && !m.is_nan()) {
+                Some(m) => format!("last {}", format_duration(m)),
+                None => "recently".to_string(),
+            };
+            tile(
+                &recent_caption,
+                &format!("{approx}{}%", js_number(js_round(r * 10.0) / 10.0)),
+                &sub,
+            )
+        }
+        _ => tile(&recent_caption, "—", "no data"),
+    });
+    tiles
+}
+
+/** A scope's name in the details (fuller than the widget's columns: Claude/GPT) */
+fn detail_scope_name(scope: &str) -> &str {
+    lookup(&SCOPE_NAMES, scope).unwrap_or(if plain_word(scope) { scope } else { "Other" })
+}
+
+/** A limit's heading in the details: "5h limit", "Weekly limit", "Fable weekly", "Claude/GPT 5h" */
+fn limit_label(w: &Window) -> String {
+    let name = window_name(w);
+    match w.scope.as_deref().filter(|s| !s.is_empty()) {
+        Some(scope) => format!("{} {}", detail_scope_name(scope), name.to_lowercase()),
+        None => format!("{name} limit"),
+    }
+}
+
+/** The order of a provider's limits: the overall ones, the per-model and per-group ones, then those shown in the details only;
+ * in each, the shorter first (5h before weekly), else as the view has them */
+fn detail_order(p: &Provider) -> Vec<&Window> {
+    let rank = |w: &Window| {
+        let group = if p.main_window_ids.contains(&w.id) {
+            0
+        } else if w.detail_only {
+            2
+        } else {
+            1
+        };
+        let length = if w.id.contains("five_hour") {
+            0
+        } else if w.id.contains("seven_day") {
+            1
+        } else {
+            2
+        };
+        (group, length)
+    };
+    let mut list: Vec<&Window> = p.window_ids.iter().filter_map(|id| p.window(id)).collect();
+    list.sort_by_key(|w| rank(w));
+    list
+}
+
+/** Minutes since the oldest fetch among a provider's overall limits (all limits without overall ones) */
+fn provider_age(p: &Provider, now: f64) -> Option<f64> {
+    let ids: Vec<&String> = if p.main_window_ids.is_empty() {
+        p.windows.iter().map(|w| &w.id).collect()
+    } else {
+        p.main_window_ids.iter().collect()
+    };
+    let oldest = ids
+        .into_iter()
+        .filter_map(|id| p.window(id))
+        .map(|w| parse_time(w.fetched_at.as_deref()))
+        .filter(|t| t.is_finite())
+        .fold(None, |a: Option<f64>, t| Some(a.map_or(t, |a| a.min(t))))?;
+    Some(((now - oldest) / MINUTE).floor().max(0.0))
+}
+
+/** Why a provider shows no limits, or what went wrong, and what to do */
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct DetailMessage {
+    pub text: String,
+    pub hint: String,
+}
+
+/** One limit in the details */
+#[derive(Clone, Debug, Serialize)]
+pub struct DetailLimit {
+    pub id: String,
+    pub label: String,
+    pub left: String,
+    /** Its value is old (drawn faded) */
+    pub old: bool,
+    pub pieces: Pieces,
+    pub tiles: Vec<Tile>,
+}
+
+/** One provider's section in the details */
+#[derive(Clone, Debug, Serialize)]
+pub struct DetailProvider {
+    pub provider: &'static str,
+    pub name: &'static str,
+    pub color: &'static str,
+    /** The plan's name (Max, Pro, ...) */
+    pub plan: Option<&'static str>,
+    /** Which PC fetched the values */
+    pub collector: Option<String>,
+    /** How long ago ("now", "3m", ""): the oldest of its overall limits */
+    pub age: String,
+    pub fresh: Fresh,
+    pub message: Option<DetailMessage>,
+    /** "5h limit: Not available" (values fetched, overall limits but no 5-hour one) */
+    pub missing_five_hour: bool,
+    pub limits: Vec<DetailLimit>,
+}
+
+/** What the details window shows: each provider the widget shows by default, with every limit and its facts */
+pub fn detail_model(view: &View, now: f64, tz: &TimeZone) -> Vec<DetailProvider> {
+    default_providers(view)
+        .into_iter()
+        .map(|id| {
+            let p = view.provider(id);
+            let level = if p.is_some() {
+                freshness_of(view, id, now)
+            } else {
+                "unknown"
+            };
+            let age = p.and_then(|p| provider_age(p, now));
+            let mut d = DetailProvider {
+                provider: id,
+                name: provider_name(id),
+                color: brand_color(id),
+                plan: p.and_then(|p| p.plan).and_then(|k| lookup(&PLAN_NAMES, k)),
+                collector: p.and_then(|p| p.collector.clone()),
+                age: match age {
+                    None => String::new(),
+                    Some(a) if a < 1.0 => "now".to_string(),
+                    Some(a) => format_duration(a),
+                },
+                fresh: Fresh {
+                    level,
+                    color: fresh_color(level),
+                },
+                message: None,
+                missing_five_hour: false,
+                limits: Vec::new(),
+            };
+            let Some(p) = p else {
+                let text = if id == "gemini" {
+                    NOT_SET_UP
+                } else {
+                    "No data"
+                };
+                d.message = Some(DetailMessage {
+                    text: format!("{SYMBOL_UNKNOWN} {text}"),
+                    hint: if text == NOT_SET_UP {
+                        NOT_SET_UP_HINT.to_string()
+                    } else {
+                        String::new()
+                    },
+                });
+                return d;
+            };
+            d.message = if let Some(code) = p.error_code {
+                let name = lookup(&DETAIL_ERROR_NAMES, code)
+                    .or_else(|| lookup(&ERROR_NAMES, code))
+                    .unwrap_or("");
+                Some(DetailMessage {
+                    text: format!("{SYMBOL_RUNOUT} {name}"),
+                    hint: error_hint(code, id),
+                })
+            } else if p.window_ids.is_empty() {
+                Some(DetailMessage {
+                    text: format!("{SYMBOL_RUNOUT} No limits to show"),
+                    hint: String::new(),
+                })
+            } else {
+                None
+            };
+            d.missing_five_hour = matches!(p.status, Some("ok" | "stale"))
+                && !p.main_window_ids.is_empty()
+                && !p.main_window_ids.iter().any(|id| id == "five_hour");
+            d.limits = detail_order(p)
+                .into_iter()
+                .map(|w| {
+                    let s = at_display_time(w, now);
+                    DetailLimit {
+                        id: w.id.clone(),
+                        label: limit_label(&s.w),
+                        left: format!(
+                            "{}{}",
+                            if s.reset_passed { "↻ " } else { "" },
+                            remaining_text(&s)
+                        ),
+                        old: s.value_status == Some("old"),
+                        pieces: pieces(&s, now),
+                        tiles: detail_tiles(&s, now, tz),
+                    }
+                })
+                .collect();
+            d
+        })
+        .collect()
+}
+
 /** The tray's menu lines and its tooltip */
 #[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Tray {
@@ -1386,6 +1881,12 @@ mod tests {
                     &serde_json::to_value(tray_model(&cells, None)).unwrap(),
                     &s["tray"],
                     &format!("{at}: tray"),
+                )
+                .unwrap();
+                same(
+                    &serde_json::to_value(detail_model(&view, now, &tz)).unwrap(),
+                    &s["details"],
+                    &format!("{at}: details"),
                 )
                 .unwrap();
                 checked += 1;

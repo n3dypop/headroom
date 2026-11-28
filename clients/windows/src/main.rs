@@ -4,6 +4,7 @@
 
 mod art;
 mod demo;
+mod details;
 mod gfx;
 mod glass;
 mod keep;
