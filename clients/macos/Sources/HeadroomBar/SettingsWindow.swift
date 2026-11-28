@@ -328,12 +328,14 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         NAV[row].1 != nil
     }
 
-    /** The heading is passed over: the arrows go on to the row beyond it */
+    /** The heading is passed over: an arrow onto it goes on to the row beyond; a click on it keeps the page shown */
     func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
         guard let row = proposed.first, NAV[row].1 == nil else { return proposed }
+        let current = IndexSet(integer: tableView.selectedRow)
+        if abs(row - tableView.selectedRow) != 1 || NSApp.currentEvent?.type != .keyDown { return current }
         let down = row > tableView.selectedRow
         let next = down ? (row + 1..<NAV.count).first(where: { NAV[$0].1 != nil }) : (0..<row).last(where: { NAV[$0].1 != nil })
-        return next.map { IndexSet(integer: $0) } ?? IndexSet(integer: tableView.selectedRow)
+        return next.map { IndexSet(integer: $0) } ?? current
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
