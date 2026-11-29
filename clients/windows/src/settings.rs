@@ -87,7 +87,7 @@ const STYLE: WINDOW_STYLE = WINDOW_STYLE(
 const OVERVIEW: usize = 0;
 const CONNECTION: usize = 1;
 const APPEARANCE: usize = 3;
-/** The sidebar's entries, in a list box the keyboard and screen readers reach: name and page (None: a heading, not chosen) */
+/** The sidebar's entries, in a list box the keyboard reaches: name and page (None: a heading, not chosen) */
 const NAV: [(&str, Option<usize>); 6] = [
     ("Overview", Some(OVERVIEW)),
     ("Settings", None),
@@ -1157,7 +1157,7 @@ fn lay_out(dlg: HWND, dpi: u32) {
             }
             let font = if c.head { head } else { body };
             if c.checkbox {
-                // The box only (its own text, kept as its name for screen readers, is cut off), then the label beside it
+                // The box only (its own text is cut off), then the label beside it
                 place(item(dlg, c.id), x, y, 16, ch, font);
                 place(
                     item(dlg, c.id + LABEL),
