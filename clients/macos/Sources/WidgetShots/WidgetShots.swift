@@ -23,6 +23,7 @@ struct Shots {
         let nowMs = (now.timeIntervalSince1970 * 1000).rounded(.down)
         var cases: [(String, WidgetSource, Date)] = [
             ("sample", WidgetSource(snapshot: WidgetSnapshot(mode: .sample)), now),
+            ("sample-offline", WidgetSource(snapshot: WidgetSnapshot(mode: .sample, sample: "offline")), now),
             ("setup", WidgetSource(snapshot: WidgetSnapshot(mode: .setup)), now),
             ("stale", WidgetSource(snapshot: WidgetSnapshot(mode: .live, view: demoBody(nowMs - 40 * 60_000), readAt: nowMs - 40 * 60_000,
                                                             stale: true)), now),

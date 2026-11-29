@@ -61,9 +61,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.notifier?.settingsChanged()
             self?.widgetChanged()
         }
-        // A change in the settings' Notifications, Placement, Appearance or Behavior: placed and drawn again at once
+        // A change in the settings' Notifications, Placement, Appearance or Behavior, or of the sample: placed and drawn again at once
         app.onPrefs = { [weak self] in
             self?.notch?.applyPrefs()
+            // The sample chosen is shown at once (on the notch and in the menu bar)
+            self?.notch?.refresh()
             self?.window?.prefsChanged()
             self?.notifier?.settingsChanged()
             self?.widgetChanged()

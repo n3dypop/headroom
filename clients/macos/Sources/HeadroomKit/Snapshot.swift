@@ -1,6 +1,6 @@
 // What the app leaves for its widget: ~/Library/Application Support/Headroom/widget.json, written whenever what the widget would draw
 // changes. Live, the view (only what the widget reads of the server's: none of its fields that change with every read), when it was
-// read and the weekly series read for it; for the sample, only that it is the sample (the widget builds it); before a server is set,
+// read and the weekly series read for it; for the sample, only which one (the widget builds it); before a server is set,
 // only that. Never the token, the keychain item that holds it, or the server's address: the widget reads no server.
 
 import Foundation
@@ -61,9 +61,11 @@ public struct WidgetSnapshot: Equatable {
     public var series: [JSON]
     /** The providers drawn with their second icon */
     public var altIcons: [String]
+    /** The sample chosen (one of DEMO_SCENARIOS' names; the default outside the sample) */
+    public var sample: String
 
     public init(mode: Mode, view: JSON? = nil, readAt: Double? = nil, stale: Bool = false, error: String? = nil, series: [JSON] = [],
-                altIcons: [String] = []) {
+                altIcons: [String] = [], sample: String = DEFAULT_DEMO) {
         self.mode = mode
         self.view = view
         self.readAt = readAt
@@ -71,6 +73,7 @@ public struct WidgetSnapshot: Equatable {
         self.error = error
         self.series = series
         self.altIcons = altIcons
+        self.sample = mode == .sample && DEMO_SCENARIOS.contains { $0.name == sample } ? sample : DEFAULT_DEMO
     }
 
     /** What the app shows now, as its widget is to show it; nil when the widget is to keep what it has (right after the app starts,
@@ -79,7 +82,7 @@ public struct WidgetSnapshot: Equatable {
     public static func of(_ s: State, series: [(String, [TrendPoint])], previous: WidgetSnapshot?) -> WidgetSnapshot? {
         let icons = s.settings.prefs.altIcons
         switch s.mode {
-        case .demo: return WidgetSnapshot(mode: .sample, altIcons: icons)
+        case .demo: return WidgetSnapshot(mode: .sample, altIcons: icons, sample: s.settings.prefs.demoScenario)
         case .setup: return WidgetSnapshot(mode: .setup, altIcons: icons)
         case .live: break
         }
@@ -95,6 +98,11 @@ public struct WidgetSnapshot: Equatable {
             }
             let rank = { (b: JSON) in PROVIDER_ORDER.firstIndex(of: b["provider"]?.string ?? "") ?? PROVIDER_ORDER.count }
             bodies.sort { rank($0) < rank($1) }
+            // The values saved before the app started are the last ones read, of the time they were saved
+            if let saved = s.cachedAt {
+                return WidgetSnapshot(mode: .live, view: widgetView(body), readAt: saved.isFinite ? saved : nil, stale: true, series: bodies,
+                                      altIcons: icons)
+            }
             return WidgetSnapshot(mode: .live, view: widgetView(body), readAt: s.fetchedAt.map { Double($0) }, stale: s.error != nil,
                                   series: bodies, altIcons: icons)
         }
@@ -122,7 +130,7 @@ public struct WidgetSnapshot: Equatable {
         guard let last else { return (true, true) }
         if !sameShown(as: last) {
             let urgent = last.mode != mode || last.stale != stale || (last.view == nil) != (view == nil) || last.error != error
-                || last.altIcons != altIcons
+                || last.altIcons != altIcons || last.sample != sample
             return (true, urgent)
         }
         guard mode == .live, view != nil, !stale, let read = readAt, let before = last.readAt, read - before >= REFRESH_READ_MS
@@ -154,6 +162,7 @@ public struct WidgetSnapshot: Equatable {
         if let view { o["view"] = view }
         if let readAt { o["read_at"] = .number(readAt) }
         if let error { o["error"] = .string(error) }
+        if mode == .sample { o["sample"] = .string(sample) }
         return .object(o)
     }
 
@@ -171,7 +180,7 @@ public struct WidgetSnapshot: Equatable {
         let icons = Set((o["alt_icons"]?.array ?? []).compactMap(\.string))
         return WidgetSnapshot(mode: mode, view: mode == .live ? view : nil, readAt: readAt, stale: o["stale"]?.bool ?? false,
                               error: o["error"]?.string.map { utf16Prefix($0, 120) }, series: mode == .live ? series : [],
-                              altIcons: PROVIDER_ORDER.filter(icons.contains))
+                              altIcons: PROVIDER_ORDER.filter(icons.contains), sample: o["sample"]?.string ?? DEFAULT_DEMO)
     }
 
     /** Writes it to the file at once (a reader never sees half of it), making the folder when needed */

@@ -145,6 +145,37 @@ final class WidgetTests: XCTestCase {
         XCTAssertTrue(other.weekly(view, now: now).isEmpty)
     }
 
+    func testTheWidgetGetsTheValuesSavedBeforeAndTheSampleChosen() throws {
+        let now = parseTimeForTest("2026-11-18T09:30:00.000Z", zone: tz)
+        let body = demoBody(now - 30 * 60_000)
+        let cache = try XCTUnwrap(readViewCache(Data(viewCacheJSON(savedAt: now - 30 * 60_000, origin: "https://headroom.example.com", body: body).text.utf8),
+                                                origin: "https://headroom.example.com"))
+        var s = State()
+        s.settings = Settings(url: "https://headroom.example.com", tokenSlot: 1)
+        s.hasToken = true
+        s.showCached(cache)
+        // At start, marked as the last values, of the time they were saved (over what the widget had)
+        let shown = try XCTUnwrap(WidgetSnapshot.of(s, series: [], previous: WidgetSnapshot(mode: .live, view: widgetView(body), readAt: now)))
+        XCTAssertTrue(shown.stale)
+        XCTAssertEqual(shown.readAt, now - 30 * 60_000)
+        XCTAssertEqual(shown.view, widgetView(body))
+        XCTAssertTrue(shown.cached(at: now))
+        // A failed read: the same
+        s.take(.failure(.network), now: Int64(now), mono: 1)
+        XCTAssertEqual(WidgetSnapshot.of(s, series: [], previous: shown), shown)
+
+        // The sample chosen, read back as written; a name the widget doesn't know is the default
+        var demo = State()
+        demo.settings.demo = true
+        demo.settings.prefs.demoScenario = "offline"
+        let sample = try XCTUnwrap(WidgetSnapshot.of(demo, series: [], previous: nil))
+        XCTAssertEqual(sample.sample, "offline")
+        XCTAssertEqual(WidgetSnapshot.decode(sample.encoded), sample)
+        XCTAssertTrue(sample.change(from: WidgetSnapshot(mode: .sample), now: now) == (true, true))
+        XCTAssertEqual(WidgetSnapshot.decode(Data(#"{"version":1,"mode":"sample","sample":"elsewhere"}"#.utf8))?.sample, DEFAULT_DEMO)
+        XCTAssertEqual(WidgetSnapshot(mode: .live, sample: "offline").sample, DEFAULT_DEMO, "only the sample's")
+    }
+
     func testOnlyASnapshotIsRead() {
         for text in ["", "[]", "{}", "{\"version\":2,\"mode\":\"live\"}", "{\"version\":1,\"mode\":\"other\"}", "not json"] {
             XCTAssertNil(WidgetSnapshot.decode(Data(text.utf8)), text)

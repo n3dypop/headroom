@@ -61,9 +61,10 @@ final class Notifier: NSObject {
         NotifyState.key(url: s.url, tokenSlot: s.tokenSlot)
     }
 
-    /** The settings, the view and the generation in live mode; nil otherwise */
+    /** The settings, the view and the generation in live mode; nil otherwise. The values saved before the app started are not a
+     * view here: nothing is planned from them until a read */
     private func live() -> (settings: Settings, view: View?, generation: UInt64)? {
-        app.with { s in s.mode == .live ? (s.settings, s.view, s.generation) : nil }
+        app.with { s in s.mode == .live ? (s.settings, s.cachedAt == nil ? s.view : nil, s.generation) : nil }
     }
 
     /** Whether the system has answered (allowed or not): until then nothing is shown, as it would be lost */

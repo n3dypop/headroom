@@ -99,18 +99,62 @@ final class ParityTests: XCTestCase {
         }
     }
 
-    func testTheSampleIsTheWidgetsOwn() throws {
+    func testEverySampleIsTheWidgetsOwn() throws {
         let f = try fixture()
         let tz = try XCTUnwrap(TimeZone(identifier: try XCTUnwrap(f["time_zone"]?.string)))
-        let three = try XCTUnwrap(f["views"]?.array?.first { $0["name"]?.string == "demo three" })
-        let shown = try XCTUnwrap(three["shown"]?.array)
-        // The widget's sample was made at the first time it is shown at
-        let made = parseTimeForTest(shown[0]["now"]?.string, zone: tz)
-        let view = try XCTUnwrap(sanitizeView(demoBody(made)))
-        for s in shown {
-            let cells = notchModel(view, parseTimeForTest(s["now"]?.string, zone: tz), tz)
-            if let d = diff(toJSON(cells.map(\.json)), s["cells"] ?? .null, "demo") { XCTFail(d) }
+        // The widget's samples, in its order, with its titles
+        let listed = try XCTUnwrap(f["demo_scenarios"]?.array).map {
+            DemoScenario(name: $0["name"]?.string ?? "", title: $0["title"]?.string ?? "")
         }
+        XCTAssertEqual(DEMO_SCENARIOS, listed)
+        for scenario in DEMO_SCENARIOS {
+            let name = "demo \(scenario.name)"
+            let sample = try XCTUnwrap(f["views"]?.array?.first { $0["name"]?.string == name }, name)
+            let shown = try XCTUnwrap(sample["shown"]?.array)
+            // The widget's sample was made at the first time it is shown at
+            let made = parseTimeForTest(shown[0]["now"]?.string, zone: tz)
+            let view = try XCTUnwrap(sanitizeView(demoBody(made, scenario.name)), name)
+            for s in shown {
+                let now = parseTimeForTest(s["now"]?.string, zone: tz)
+                let at = "\(name) at \(s["now"]?.string ?? "?")"
+                let cells = notchModel(view, now, tz)
+                if let d = diff(toJSON(cells.map(\.json)), s["cells"] ?? .null, "\(at): cells") { XCTFail(d) }
+                let tray = trayModel(cells, footer: nil)
+                if let d = diff(toJSON(["lines": tray.lines, "tooltip": tray.tooltip] as [String: Any]), s["tray"] ?? .null, "\(at): tray") {
+                    XCTFail(d)
+                }
+                let details = detailModel(view, now, tz)
+                if let d = diff(toJSON(details.map(\.json)), s["details"] ?? .null, "\(at): details") { XCTFail(d) }
+            }
+        }
+    }
+
+    func testTheNoteOverSavedValuesIsTheWidgets() throws {
+        let f = try fixture()
+        let tz = try XCTUnwrap(TimeZone(identifier: try XCTUnwrap(f["time_zone"]?.string)))
+        let notes = try XCTUnwrap(f["cached_notes"]?.array)
+        XCTAssertGreaterThan(notes.count, 3)
+        for c in notes {
+            let now = parseTimeForTest(c["now"]?.string, zone: tz)
+            let saved = parseTimeForTest(c["saved_at"]?.string, zone: tz)
+            XCTAssertEqual(cachedNote(saved, now), c["note"]?.string, c["saved_at"]?.string ?? "?")
+            // The footer says the same over values saved before the app started
+            var s = State()
+            s.settings = Settings(url: "https://a.example", tokenSlot: 1)
+            s.hasToken = true
+            s.cachedAt = saved
+            XCTAssertEqual(s.footer(now: Int64(now)).0, c["note"]?.string)
+        }
+        // The "offline" sample's values were saved 25 minutes before
+        let first = try XCTUnwrap(notes.first)
+        let now = parseTimeForTest(first["now"]?.string, zone: tz)
+        var s = State()
+        s.settings.demo = true
+        s.settings.prefs.demoScenario = "offline"
+        XCTAssertEqual(s.footer(now: Int64(now)).0, first["note"]?.string)
+        XCTAssertTrue(s.footer(now: Int64(now)).1)
+        s.settings.prefs.demoScenario = "stale"
+        XCTAssertEqual(s.footer(now: Int64(now)).0, "Sample data (Settings to connect)")
     }
 
     func testTheMenuBarIconShowsTheMeanOfWhatIsLeftOfEachRing() throws {

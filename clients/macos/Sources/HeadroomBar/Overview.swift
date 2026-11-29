@@ -173,10 +173,12 @@ final class OverviewView: NSView {
         let w = clip.bounds.width
         let c = WindowColors.of(effectiveAppearance)
         let now = Double(nowMs())
-        let (mode, sharedView, (footer, warn)) = app.with { s in (s.mode, s.view, s.footer(now: nowMs())) }
+        let (mode, sharedView, (footer, warn), sample) = app.with { s in
+            (s.mode, s.view, s.footer(now: nowMs()), s.settings.prefs.demoScenario)
+        }
         let view: View?
         switch mode {
-        case .demo: view = sanitizeView(demoBody(now))
+        case .demo: view = sanitizeView(demoBody(now, sample))
         case .live: view = sharedView
         case .setup: view = nil
         }
@@ -205,7 +207,7 @@ final class OverviewView: NSView {
         }
         // This week's usage, then the history (the sample has no events)
         if let view {
-            let read: ([(String, [TrendPoint])], Events?) = mode == .demo ? (demoSeries(view, now), nil) : Weekly.shown(app, view)
+            let read: ([(String, [TrendPoint])], Events?) = mode == .demo ? (demoSeries(view, now, sample), nil) : Weekly.shown(app, view)
             let (series, events) = read
             let cw = w - 2 * PAD
             let tz = TimeZone.current
