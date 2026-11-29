@@ -536,12 +536,13 @@ fn take_result(
                 .view
                 .as_ref()
                 .is_none_or(|v| view.data_version >= v.data_version);
+            // The values saved before stay under their note when the read brought older ones (a server whose data started over)
             if taken {
                 i.view = Some(Arc::new(view));
+                i.cached_at = None;
             }
             i.error = None;
             i.fetched_at = Some(now);
-            i.cached_at = None;
             i.schedule.succeeded(mono);
             return taken;
         }
@@ -777,6 +778,11 @@ mod tests {
         // A failed read keeps it, with its note
         take_result(&mut i, Err(ReadError::Network), 2_000, 2);
         assert!(i.view.is_some() && i.cached_at.is_some());
+        // So does a read of older values (not shown over the ones saved)
+        i.view = Some(Arc::new(view(3).unwrap().unwrap()));
+        assert!(!take_result(&mut i, view(2), 2_500, 3));
+        assert_eq!(i.view.as_ref().map(|v| v.data_version), Some(3));
+        assert!(i.cached_at.is_some(), "still under the note");
         // A read that works replaces it
         assert!(take_result(&mut i, view(5), 3_000, 300_003));
         assert_eq!(i.view.as_ref().map(|v| v.data_version), Some(5));

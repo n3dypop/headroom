@@ -92,6 +92,14 @@ pub fn to_tell(k: &Kept, own: Version) -> Option<String> {
     (parse_tag(newest)? > own && k.told.as_deref() != Some(newest)).then(|| newest.clone())
 }
 
+/** A version shown as a notification: recorded as told */
+pub fn told(k: &Kept, version: &str) -> Kept {
+    Kept {
+        told: Some(version.to_string()),
+        ..k.clone()
+    }
+}
+
 /** The version the tray's menu offers: the newest seen, while it is newer than this app */
 pub fn offered(k: &Kept, own: Version) -> Option<String> {
     let newest = k.newest.as_ref()?;
@@ -100,8 +108,10 @@ pub fn offered(k: &Kept, own: Version) -> Option<String> {
 
 struct State {
     kept: Kept,
-    /** The notification waiting to be shown (title, body) */
-    waiting: Option<(String, String)>,
+    /** The notification waiting to be shown (version, title, body) */
+    waiting: Option<(String, String, String)>,
+    /** The version of the notification last handed to the tray */
+    shown: Option<String>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -150,6 +160,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let st = s.get_or_insert_with(|| State {
         kept: load(),
         waiting: None,
+        shown: None,
     });
     f(st)
 }
@@ -177,17 +188,15 @@ pub fn tick(just_on: bool) {
         let still_on = on();
         let tell = with(|st| {
             let next = took(&st.kept, answer, now);
+            // Recorded as told only once it is shown (see `next`), so a notice dropped because the switch went off is told later
             let tell = to_tell(&next, own()).filter(|_| still_on);
-            let next = Kept {
-                told: tell.clone().or(next.told),
-                ..next
-            };
             if next != st.kept {
                 save(&next);
                 st.kept = next;
             }
             if let Some(t) = &tell {
                 st.waiting = Some((
+                    t.clone(),
                     format!("Headroom {t} is available"),
                     "Click here, or Update in the tray icon's menu, to open its release page."
                         .to_string(),
@@ -202,15 +211,33 @@ pub fn tick(just_on: bool) {
     });
 }
 
-/** The notification waiting, if any (shown only while the switch is on) */
+/** The notification waiting, if any (title, body): only while the switch is on, and then its version is recorded as told. Off,
+ * it is dropped untold */
 pub fn next() -> Option<(String, String)> {
-    let note = with(|st| st.waiting.take());
-    note.filter(|_| on())
+    let on = on();
+    with(|st| {
+        let (version, title, body) = st.waiting.take()?;
+        if !on {
+            return None;
+        }
+        let next = told(&st.kept, &version);
+        if next != st.kept {
+            save(&next);
+            st.kept = next;
+        }
+        // Kept for put_back, should the balloon not be taken
+        st.shown = Some(version);
+        Some((title, body))
+    })
 }
 
 /** A notification that couldn't be shown: kept for when the icon is back */
 pub fn put_back(note: (String, String)) {
-    with(|st| st.waiting = Some(note));
+    with(|st| {
+        if let Some(v) = st.shown.take() {
+            st.waiting = Some((v, note.0, note.1));
+        }
+    });
 }
 
 /** The version the tray's menu offers now, if any */
@@ -301,7 +328,19 @@ mod tests {
         ] {
             assert_eq!(parse_tag(bad), None, "{bad}");
         }
-        assert!(own() > (0, 0, 0) || env!("CARGO_PKG_VERSION") == "0.0.0");
+    }
+
+    /** The release sets the agent's version; the client says the same one, or it would offer the version it is */
+    #[test]
+    fn the_app_has_the_releases_version() {
+        let agent = include_str!("../../../agent/Cargo.toml");
+        let version = agent
+            .lines()
+            .skip_while(|l| l.trim() != "[package]")
+            .find_map(|l| l.trim().strip_prefix("version = \"")?.strip_suffix('"'))
+            .expect("the agent's version");
+        assert_eq!(env!("CARGO_PKG_VERSION"), version);
+        assert_eq!(parse_tag(&format!("v{version}")), Some(own()));
     }
 
     #[test]
@@ -353,10 +392,12 @@ mod tests {
         assert!(due(&k, 0.0, false), "the clock moved back");
         // Told once
         assert_eq!(to_tell(&k, own).as_deref(), Some("v1.1.0"));
-        let told = Kept {
-            told: Some("v1.1.0".into()),
-            ..k.clone()
-        };
+        // Told once it is shown
+        let told = told(&k, "v1.1.0");
+        assert_eq!(
+            (told.told.as_deref(), told.newest.as_deref()),
+            (Some("v1.1.0"), Some("v1.1.0"))
+        );
         assert_eq!(to_tell(&told, own), None);
         assert_eq!(
             offered(&told, own).as_deref(),

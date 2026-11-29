@@ -455,13 +455,18 @@ fn prefs_shown(dlg: HWND) -> Prefs {
 /** A change in placement, appearance or behavior: shown at once, and saved unless `write` is false (the slider while it is
  * being dragged) */
 fn take_prefs(dlg: HWND, write: bool) {
+    take_prefs_saying(dlg, write, "Saved.");
+}
+
+/** The same, saying `done` when they were saved */
+fn take_prefs_saying(dlg: HWND, write: bool, done: &str) {
     if LOADING.with(Cell::get) {
         return;
     }
     let p = prefs_shown(dlg);
     enable_glass(dlg, p.theme == Theme::Glass);
     match crate::set_prefs(p, write) {
-        Ok(()) => set_text(dlg, ID_STATUS, if write { "Saved." } else { "" }),
+        Ok(()) => set_text(dlg, ID_STATUS, if write { done } else { "" }),
         Err(e) => set_text(
             dlg,
             ID_STATUS,
@@ -536,11 +541,11 @@ fn command(dlg: HWND, id: i32, code: u32) {
             let _ = DestroyWindow(dlg);
         },
         ID_DEMO if code == BN_CLICKED => enable_sample(dlg, checked(dlg, ID_DEMO)),
-        ID_SCREEN | ID_SIZE | ID_THEME | ID_TINT | ID_OPEN | ID_FOLD | ID_SAMPLE
-            if code == CBN_SELCHANGE =>
-        {
+        ID_SCREEN | ID_SIZE | ID_THEME | ID_TINT | ID_OPEN | ID_FOLD if code == CBN_SELCHANGE => {
             take_prefs(dlg, true)
         }
+        // Beside the server's fields, which still need Save: nothing here says they were saved
+        ID_SAMPLE if code == CBN_SELCHANGE => take_prefs_saying(dlg, true, "Sample shown."),
         ID_BACKDROP | ID_MOTION | ID_FULL | ID_ALERTS | ID_REMINDERS | ID_UPDATES
             if code == BN_CLICKED =>
         {
