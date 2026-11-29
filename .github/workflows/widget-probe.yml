@@ -1,5 +1,4 @@
-# Temporary: runs the packed widget extension directly, as built now and with a WidgetBundle as its entry point, to see whether
-# it stops at start (a trap in ExtensionFoundation) on a runner too
+# Temporary: runs the packed widget extension directly to find why ExtensionFoundation says "Unrecognized extension type"
 name: Widget probe
 
 on:
@@ -11,12 +10,8 @@ permissions:
 
 jobs:
   probe:
-    name: Widget probe (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-26]
-    runs-on: ${{ matrix.os }}
+    name: Widget probe
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,18 +21,23 @@ jobs:
           set +e
           sw_vers
           run() { "$@" >/dev/null 2>&1 & p=$!; ( sleep 8; kill $p 2>/dev/null ) & k=$!; wait $p; echo "exit: $? (133 trap, 143 still running)"; kill $k 2>/dev/null || true; }
-          probe() {
-            bash scripts/package-desktop-macos.sh > /dev/null
-            d=$(mktemp -d); tar -C "$d" -xzf dist/headroom-desktop-*-macos-arm64.tar.gz
-            b=$(ls "$d"/*/Headroom.app/Contents/PlugIns/HeadroomWidget.appex/Contents/MacOS/HeadroomWidget)
-            run "$b"
-            lldb --batch -o run -o "bt 4" -o "disassemble -f" -- "$b" 2>&1 | tail -80 || true
-          }
-          echo "=== as built (@main Widget)"
-          probe
-          echo "=== with a WidgetBundle"
-          f=clients/macos/Sources/HeadroomWidget/HeadroomWidget.swift
-          sed -i '' 's/^@main$//' "$f"
-          printf '\n@main\nstruct HeadroomWidgets: WidgetBundle {\n    var body: some Widget { UsageWidget() }\n}\n' >> "$f"
-          tail -6 "$f"
-          probe
+          bash scripts/package-desktop-macos.sh > /dev/null 2>&1
+          d=$(mktemp -d); tar -C "$d" -xzf dist/headroom-desktop-*-macos-arm64.tar.gz
+          app=$(ls -d "$d"/*/Headroom.app); ex="$app/Contents/PlugIns/HeadroomWidget.appex"; b="$ex/Contents/MacOS/HeadroomWidget"
+          cat > "$RUNNER_TEMP/p.lldb" <<'L'
+          run
+          expr -l objc -O -- [[NSBundle mainBundle] bundlePath]
+          expr -l objc -O -- [[NSBundle mainBundle] infoDictionary]
+          bt 16
+          script fs=[f for f in lldb.thread.frames if 'ExtensionType' in (f.GetFunctionName() or '')]; print([f.GetFunctionName() for f in fs])
+          script f=[f for f in lldb.thread.frames if 'ExtensionType in closure' in (f.GetFunctionName() or '')][0]; lldb.debugger.HandleCommand('disassemble -s %d -c 70' % f.GetSymbol().GetStartAddress().GetLoadAddress(lldb.target))
+          L
+          sed -i '' 's/^          //' "$RUNNER_TEMP/p.lldb"
+          echo "=== as built"
+          lldb --batch -s "$RUNNER_TEMP/p.lldb" -- "$b" 2>&1 | grep -v -E '^\s*$' | tail -150
+          echo "=== with the keys an Xcode build adds"
+          PB=/usr/libexec/PlistBuddy; P="$ex/Contents/Info.plist"
+          for kv in "CFBundleDevelopmentRegion en" "DTPlatformName macosx" "DTSDKName macosx26.0" "NSAccentColorName AccentColor" "NSWidgetBackgroundColorName WidgetBackground"; do $PB -c "Add :${kv%% *} string ${kv#* }" "$P"; done
+          codesign -d --entitlements - --xml "$ex" > "$RUNNER_TEMP/e.plist" 2>/dev/null
+          codesign --force --sign - --entitlements "$RUNNER_TEMP/e.plist" "$ex" && codesign --force --sign - "$app"
+          run "$b"
