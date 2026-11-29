@@ -185,6 +185,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     private let atLogin = NSButton(checkboxWithTitle: "Start Headroom when you log in", target: nil, action: nil)
     private let loginHint = NSTextField(wrappingLabelWithString: "")
     private let openLoginItems = NSButton(title: "Open Login Items…", target: nil, action: nil)
+    private let checkUpdates = NSButton(checkboxWithTitle: "Check for new versions", target: nil, action: nil)
     // Under the settings' sections
     private let status = NSTextField(wrappingLabelWithString: "")
     private let close = NSButton(title: "Close", target: nil, action: nil)
@@ -571,6 +572,8 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         openLoginItems.target = self
         openLoginItems.action = #selector(openLoginItemsClicked)
         openLoginItems.isHidden = true
+        checkUpdates.target = self
+        checkUpdates.action = #selector(updatesToggled)
         let behavior = newPage(.behavior)
         put(behavior, label("Open the notch"), x, 16, cw, 18)
         put(behavior, openPopup, x, 38, 280, 26)
@@ -582,6 +585,11 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         put(behavior, atLogin, x, 214, cw, 22)
         put(behavior, loginHint, x, 238, cw, 34)
         put(behavior, openLoginItems, x, 276, 170, 28)
+        put(behavior, checkUpdates, x, 314, cw, 22)
+        let updatesText = Updates.current == nil
+            ? "Only in Headroom.app: this build has no version to compare."
+            : "Asks GitHub once a day which version is the newest; nothing else is sent."
+        put(behavior, hint(updatesText), x, 338, cw, 30)
         loginHint.font = .systemFont(ofSize: 11)
         loginHint.textColor = .secondaryLabelColor
 
@@ -626,6 +634,8 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         openPopup.selectItem(at: optionIndex(OPENS, prefs.openOn))
         foldPopup.selectItem(at: optionIndex(FOLDS, prefs.foldDelay))
         hideFullscreen.state = prefs.hideFullscreen ? .on : .off
+        checkUpdates.state = prefs.checkUpdates ? .on : .off
+        checkUpdates.isEnabled = Updates.current != nil
         alertsBox.state = prefs.notifyAlerts ? .on : .off
         remindersBox.state = prefs.notifyReminders ? .on : .off
         alertsBox.isEnabled = Notifier.available
@@ -820,6 +830,11 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
 
     @objc private func openNotifySettingsClicked() {
         Notifier.openSystemSettings()
+    }
+
+    @objc private func updatesToggled() {
+        let on = checkUpdates.state == .on
+        change { $0.checkUpdates = on }
     }
 
     @objc private func hideToggled() {

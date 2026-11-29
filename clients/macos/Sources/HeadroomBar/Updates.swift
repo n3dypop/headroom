@@ -1,0 +1,138 @@
+// The update notice, while "Check for new versions" is on: GitHub's latest release is asked once a day at most (on the app's own
+// turns: its start, each turn of the reader, waking), never with the server's token or anything about the user. A newer version
+// is told once and offered in the menu bar's menu. Only Headroom.app has a version to compare (a bare build never asks).
+
+import AppKit
+import Foundation
+import HeadroomKit
+
+/** Takes the answer up to MAX_RELEASE_BYTES and refuses redirects; `done` gets the release's version (nil when it isn't one) */
+private final class ReleaseReading: NSObject, URLSessionDataDelegate {
+    private var body = Data()
+    private var refused = false
+    private let done: (Version?) -> Void
+
+    init(done: @escaping (Version?) -> Void) {
+        self.done = done
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200, http.expectedContentLength <= Int64(MAX_RELEASE_BYTES) else {
+            refused = true
+            return completionHandler(.cancel)
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        body.append(data)
+        if body.count > MAX_RELEASE_BYTES {
+            refused = true
+            body = Data()
+            dataTask.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let ok = !refused && error == nil && (task.response as? HTTPURLResponse)?.statusCode == 200
+        done(ok ? JSON.parse(body).flatMap(releaseVersion) : nil)
+    }
+}
+
+/** One GET of the latest release (its own request: no token, no server, a generic User-Agent); `done` on the main thread */
+private func readLatestRelease(_ done: @escaping (Version?) -> Void) {
+    guard let url = URL(string: LATEST_RELEASE_URL), url.scheme == "https" else { return done(nil) }
+    var request = URLRequest(url: url)
+    request.httpMethod = "GET"
+    request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+    request.setValue("headroom-desktop", forHTTPHeaderField: "User-Agent")
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 20
+    config.timeoutIntervalForResource = 20
+    config.httpCookieStorage = nil
+    config.httpShouldSetCookies = false
+    config.urlCache = nil
+    config.urlCredentialStorage = nil
+    let session = URLSession(configuration: config, delegate: ReleaseReading { version in
+        DispatchQueue.main.async { done(version) }
+    }, delegateQueue: nil)
+    session.dataTask(with: request).resume()
+    session.finishTasksAndInvalidate()
+}
+
+/** Asks for new versions while the switch is on (main thread only) */
+final class Updates {
+    /** The app's own version (Headroom.app's CFBundleShortVersionString); nil for a bare build */
+    static let current: Version? = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap { Version($0) }
+
+    private let app: AppState
+    private let notifier: Notifier
+    private static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        .appendingPathComponent("Headroom").appendingPathComponent(UPDATE_FILE)
+    private var state: UpdateState
+    private var busy = false
+    private var wasOn: Bool
+    /** Told when the version offered may have changed */
+    var onChange: (() -> Void)?
+
+    init(app: AppState, notifier: Notifier) {
+        self.app = app
+        self.notifier = notifier
+        state = Self.file.flatMap { try? Data(contentsOf: $0) }.map { UpdateState(data: $0) } ?? UpdateState()
+        wasOn = app.with { $0.settings.prefs.checkUpdates }
+    }
+
+    private var on: Bool {
+        app.with { $0.settings.prefs.checkUpdates }
+    }
+
+    /** The version the menu offers: the switch on, and newer than this app */
+    var offered: Version? {
+        guard on, let current = Self.current else { return nil }
+        return state.available(current)
+    }
+
+    /** Asks GitHub when it is time (the last time `age` ago or more); called on the app's own turns, so no timer of its own */
+    func check(age: Double = UPDATE_CHECK_MS) {
+        guard on, let current = Self.current, !busy, state.due(now: Double(nowMs()), age: age) else { return }
+        busy = true
+        readLatestRelease { [self] version in
+            busy = false
+            // A failure counts as the day's check (tried again the next day), and says nothing
+            var next = state
+            let tell = next.took(version, now: Double(nowMs()), current: current)
+            save(next)
+            if let tell, on { notifier.tellUpdate(tell) }
+            onChange?()
+        }
+    }
+
+    /** The prefs changed: turned on, asks at once when the last time is an hour old; turned off, the notice goes */
+    func prefsChanged() {
+        let now = on
+        if now == wasOn { return }
+        wasOn = now
+        if now { check(age: UPDATE_TURNED_ON_MS) }
+        onChange?()
+    }
+
+    /** Written when it changed only */
+    private func save(_ next: UpdateState) {
+        if next == state { return }
+        state = next
+        guard let file = Self.file else { return }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data(next.json.text.utf8).write(to: file, options: .atomic)
+    }
+
+    /** Opens a version's release page in the default browser */
+    static func open(_ v: Version) {
+        if let url = URL(string: releasePage(v)) { NSWorkspace.shared.open(url) }
+    }
+}

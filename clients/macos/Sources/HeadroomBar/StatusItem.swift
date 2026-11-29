@@ -1,5 +1,6 @@
 // The menu bar item: its ring shows what is left (the mean over the providers), its tooltip says it per provider; its menu lists
-// Open Headroom (its window, at the Overview), each provider, then Refresh now, Settings… (the window, at Connection) and Quit.
+// Update to vX.Y.Z… (while a newer version is offered), Open Headroom (its window, at the Overview), each provider, then Refresh
+// now, Settings… (the window, at Connection) and Quit.
 
 import AppKit
 import HeadroomKit
@@ -13,6 +14,8 @@ final class StatusItemController: NSObject {
     /** Headroom's window at Connection ("Settings…"), and at the Overview ("Open Headroom") */
     var openSettings: (() -> Void)?
     var openOverview: (() -> Void)?
+    /** A newer version, offered at the top of the menu */
+    private var update: Version?
 
     init(app: AppState) {
         self.app = app
@@ -99,8 +102,21 @@ final class StatusItemController: NSObject {
         rebuild()
     }
 
+    /** Offers a newer version at the top of the menu, or no longer */
+    func setUpdate(_ v: Version?) {
+        if v == update { return }
+        update = v
+        rebuild()
+    }
+
     private func rebuild() {
         let menu = NSMenu()
+        if let v = update {
+            let get = NSMenuItem(title: "Update to v(v)…", action: #selector(openRelease), keyEquivalent: "")
+            get.target = self
+            menu.addItem(get)
+            menu.addItem(.separator())
+        }
         let open = NSMenuItem(title: "Open Headroom", action: #selector(showOverview), keyEquivalent: "")
         open.target = self
         menu.addItem(open)
@@ -130,6 +146,10 @@ final class StatusItemController: NSObject {
 
     @objc private func showSettings() {
         openSettings?()
+    }
+
+    @objc private func openRelease() {
+        if let v = update { Updates.open(v) }
     }
 
     @objc private func showOverview() {

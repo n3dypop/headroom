@@ -65,6 +65,7 @@ public struct Settings: Codable, Equatable {
         // Names in PROVIDER_ORDER's order, as strings
         try c.encode(prefs.altIcons, forKey: SettingsKey("alt_icons"))
         try c.encode(prefs.demoScenario, forKey: SettingsKey("demo_scenario"))
+        try c.encode(prefs.checkUpdates, forKey: SettingsKey("check_updates"))
     }
 
     /** The same server and keychain item (what the token is read for; the prefs don't count) */
