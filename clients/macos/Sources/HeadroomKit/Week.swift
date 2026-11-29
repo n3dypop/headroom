@@ -415,6 +415,11 @@ private func trendY(_ used: Double, _ height: Double) -> Double {
     return round1(pad + (1 - used / 100) * (height - 2 * pad))
 }
 
+/** Where a share of the limit (0 to 100) sits on a chart plot this high: the same as its lines (for the 25% and 75% lines) */
+public func chartY(_ used: Double, height: Double) -> Double {
+    trendY(used, height)
+}
+
 private func trendX(_ at: Double, _ r: WeekRange, _ width: Double) -> Double {
     round1(INSET + clamp((at - r.start) / (r.end - r.start), 0, 1) * (width - 2 * INSET))
 }

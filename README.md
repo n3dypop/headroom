@@ -4,7 +4,7 @@
 
 Headroom reads the 5-hour and weekly usage limits of **Claude Code**, **Codex** and **Gemini** (the Antigravity CLI) on your PCs, merges them on your own Cloudflare Worker, and shows them in an iPhone widget: what is left of each limit, when it resets, how fast you are using it, and whether you are likely to run out before the reset.
 
-- **Home screen widgets** (small, medium and large, with a weekly chart on the large one) and **lock screen widgets** (three styles), made with [Scriptable](https://apps.apple.com/app/id1405459188).
+- **Home screen widgets** (small, medium and large, with a weekly chart on the large one) and **lock screen widgets** (three styles), made with [Scriptable](https://apps.apple.com/app/id1405459188), and the same widget on the Mac desktop (a preview).
 - **A details page** on tap: every limit with its reset time, pace, forecast and recent events.
 - **What you can really use:** while a weekly limit is used up, the 5-hour limit is shown used up too, resetting when the weekly one does, since it can't be used until then.
 - **Optional notifications** when a limit is about to run out, and at reset times, on the iPhone and from the Windows and macOS desktop clients.

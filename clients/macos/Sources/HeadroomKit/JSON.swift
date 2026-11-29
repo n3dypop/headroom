@@ -72,6 +72,60 @@ public enum JSON: Equatable, Decodable {
         return false
     }
 
+    /** As JSON text: keys sorted (the same value always gives the same text), numbers as JavaScript writes them (read back, each is
+     * the same number) */
+    public var text: String {
+        var out = ""
+        write(&out)
+        return out
+    }
+
+    private func write(_ out: inout String) {
+        switch self {
+        case .null: out += "null"
+        case .bool(let b): out += b ? "true" : "false"
+        // A number read from JSON is always finite
+        case .number(let n): out += n.isFinite ? jsNumber(n) : "null"
+        case .string(let s): JSON.quote(s, &out)
+        case .array(let a):
+            out += "["
+            for (i, v) in a.enumerated() {
+                if i > 0 { out += "," }
+                v.write(&out)
+            }
+            out += "]"
+        case .object(let o):
+            out += "{"
+            for (i, k) in o.keys.sorted().enumerated() {
+                if i > 0 { out += "," }
+                JSON.quote(k, &out)
+                out += ":"
+                o[k]!.write(&out)
+            }
+            out += "}"
+        }
+    }
+
+    private static func quote(_ s: String, _ out: inout String) {
+        out += "\""
+        for u in s.unicodeScalars {
+            switch u {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if u.value < 0x20 || u.value == 0x2028 || u.value == 0x2029 {
+                    out += String(format: "\\u%04x", u.value)
+                } else {
+                    out.unicodeScalars.append(u)
+                }
+            }
+        }
+        out += "\""
+    }
+
     /** As a Foundation value (for writing it out again) */
     public var foundation: Any {
         switch self {
