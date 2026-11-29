@@ -574,6 +574,77 @@ const events = [];
   add("not a list", { last_seq: 1, events: {} });
 }
 
+// ---- Notifications: the time reminders and the alerts the widget tells from events ----
+
+/** The time reminders a view plans (the widget's reminderPlan): kind, provider, limit, cycle, when, the account, title and body */
+const plans = [];
+for (const { name } of lib.DEMO_SCENARIOS) {
+  for (const m of [0, 50, 3 * 60]) {
+    const now = new Date(NOW.getTime() + m * 60000);
+    const view = lib.demoResult(name, NOW).view;
+    plans.push({ name: `demo ${name}`, now: now.toISOString(), body: serverShape(view), reminders: lib.reminderPlan(view, now) });
+  }
+}
+
+/** The alerts the widget tells from events, with what it is told it already did (opts: lists for its sets) */
+const alertCases = [];
+{
+  const stamps = { claude: "#0", codex: "#0", gemini: null };
+  const view = (claude5h) => lib.sanitizeView({ ...body({
+    claude: provider([win("five_hour", claude5h.used, { resets: claude5h.resets }), win("seven_day", 40, { rate: 0.4 })], { blocked: claude5h.used >= 100 }),
+    codex: provider([win("five_hour", 90, { rate: 30, pace: 30 }), win("seven_day", 85, { rate: 1, resets: 3 * 1440 })]),
+  }), boundaries: stamps });
+  const full = view({ used: 100, resets: 95 });
+  const back = view({ used: 10, resets: 300 });
+  const reset = at(-5);
+  const ev = (seq, kind, minutes, o = {}) => ({ seq, created_at: at(-minutes), kind, provider: "claude", window_id: "five_hour", label: "five_hour",
+    scope: null, cycle: at(95), threshold: null, used_percent: null, eta_minutes: null, resets_at: at(95), blocked: null, error_code: null,
+    confirmed: null, last_received_at: null, boundary: "#0", ...o });
+  const limit = ev(1, "limit", 30);
+  const weekly80 = ev(2, "threshold", 25, { provider: "codex", window_id: "seven_day", label: "seven_day", threshold: 80, cycle: at(3 * 1440), resets_at: at(3 * 1440) });
+  const signIn = ev(3, "provider_error", 20, { provider: "gemini", window_id: null, label: null, error_code: "login_required", cycle: null, resets_at: null, boundary: null });
+  const stopped = ev(4, "collection_stopped", 15, { provider: null, window_id: null, label: null, cycle: null, resets_at: null, last_received_at: at(-50), boundary: null });
+  const resumed = ev(5, "collection_resumed", 10, { provider: null, window_id: null, label: null, cycle: null, resets_at: null, boundary: null });
+  const sudden = ev(6, "anomalous", 9, { provider: "codex" });
+  const soon5 = ev(7, "soon", 8, { threshold: 5, eta_minutes: 5 });
+  const soon30 = ev(8, "soon", 7, { provider: "codex", threshold: 30, eta_minutes: 30, cycle: at(180), resets_at: at(180) });
+  const at95 = ev(9, "threshold", 6, { provider: "codex", threshold: 95, cycle: at(180), resets_at: at(180) });
+  const old = ev(10, "limit", 13 * 60, { provider: "codex", cycle: at(-600), resets_at: at(60) });
+  const lim = ev(11, "limit", 60, { cycle: reset, resets_at: reset });
+  const resetEv = ev(12, "reset", 4, { cycle: reset, resets_at: reset, confirmed: true });
+  const mark = (e) => lib.eventMark(e);
+  const backReminder = { id: `headroom.0000000000000000.back.claude.all.${Math.round(Date.parse(reset) / 60000)}.${lib.accountMark("#0")}.0123abcd`,
+    kind: "back", provider: "claude", window_id: "five_hour", cycle: Date.parse(reset), fire_at: Date.parse(reset), boundary: "#0", confirmed: true };
+  const add = (name, v, list, opts = {}) => {
+    const raw = { last_seq: 20, oldest_seq: 1, events: list };
+    const events = lib.sanitizeEvents(JSON.parse(JSON.stringify(raw))).events;
+    const sets = {
+      ...opts,
+      pending: opts.pending === undefined ? [] : opts.pending,
+      delivered: opts.delivered ?? [], deliveredIds: opts.deliveredIds ?? [],
+    };
+    const result = lib.selectAlerts(events, v, NOW, {
+      ...sets,
+      pending: sets.pending === null ? null : new Set(sets.pending),
+      delivered: new Set(sets.delivered), deliveredIds: new Set(sets.deliveredIds), deliveredStamps: null,
+    });
+    alertCases.push({
+      name, now: NOW.toISOString(), body: serverShape(v), events: raw, opts: sets, result,
+      notifications: lib.alertNotifications(result.alerts).map((n) => ({ provider: n.provider, title: n.title, body: n.body, seqs: n.alerts.map((a) => a.seq) })),
+    });
+  };
+  add("a limit, 80% of a weekly one, sign-in, a stop; not told: sudden use, 5 minutes left", full, [limit, weekly80, signIn, stopped, sudden, soon5]);
+  add("warnings told when time reminders are off", full, [limit, soon30, at95], { times: false });
+  add("warnings left to the time reminders", full, [soon30, at95], { times: true });
+  add("a stop and its resumption in one batch cancel out", full, [stopped, resumed]);
+  add("too old to tell", full, [old]);
+  add("a reset after a limit told", back, [resetEv], { told: { limits: [mark(lim)], warned: [] } });
+  add("a reset its reminder told", back, [resetEv], { told: { limits: [mark(lim)], warned: [] }, reminders: [backReminder], deliveredIds: [backReminder.id] });
+  add("a reset whose reminder still waits", back, [resetEv], { told: { limits: [mark(lim)], warned: [] }, reminders: [{ ...backReminder, confirmed: true }], pending: [backReminder.id] });
+  add("a reset while the limit is still full", full, [resetEv], { told: { limits: [mark(lim)], warned: [] } });
+  add("a warning told before is not told again", full, [soon30], { times: false, told: { limits: [], warned: [mark(soon30)] } });
+}
+
 /** The week's days at times around a change of clocks (a day of 23 or 25 hours) */
 function weeksIn(zone) {
   process.env.TZ = zone;
@@ -612,6 +683,10 @@ const out = {
   histories,
   events,
   weeks: [weeksIn("America/New_York"), weeksIn(TIME_ZONE)],
+  // Notifications: the time reminders planned, the alerts told from events (and their notifications), and the account marks
+  reminders: plans,
+  alerts: alertCases,
+  account_marks: ["", "#0", "2026-11-16T13:05:00.000Z#12", null].map((b) => ({ boundary: b, mark: lib.accountMark(b) })),
   // The widget accepts the client-only ones (no bound on the number of limits; numbers and strings JSON.parse takes)
   refused: bad.map(({ name, body: raw, clientOnly }) => {
     if (!clientOnly && lib.sanitizeView(JSON.parse(JSON.stringify(raw))) !== null) throw new Error(`the widget accepts "${name}"`);
