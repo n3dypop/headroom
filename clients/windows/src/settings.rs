@@ -470,9 +470,17 @@ fn command(dlg: HWND, id: i32, code: u32) {
             }
         }
         ID_REMOVE if code == BN_CLICKED => match crate::remove_token() {
-            Ok(()) => {
+            Ok(left) => {
                 load(dlg);
-                set_text(dlg, ID_STATUS, "Token removed.");
+                set_text(
+                    dlg,
+                    ID_STATUS,
+                    if left {
+                        "Token removed. Its entry couldn't be deleted (it is never read): remove the headroom-desktop one in Credential Manager."
+                    } else {
+                        "Token removed."
+                    },
+                );
             }
             Err(e) => set_text(dlg, ID_STATUS, &e),
         },

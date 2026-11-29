@@ -263,13 +263,14 @@ fn apply_prefs(
     written
 }
 
-pub fn remove_token() -> Result<(), String> {
+/** Forgets the token; whether its entry stayed in the credential store (it couldn't be deleted, but is never read again) */
+pub fn remove_token() -> Result<bool, String> {
     let mut i = inner();
-    apply_remove(&mut i, &OsKeep)?;
+    let left = apply_remove(&mut i, &OsKeep)?;
     drop(i);
     nudge();
     notch::post_state();
-    Ok(())
+    Ok(left)
 }
 
 /** Where the settings and the token are kept: the settings file and the credential store (a stand-in in the tests) */
@@ -383,18 +384,19 @@ fn apply_save(
     Ok(())
 }
 
-/** Forgets the token: the settings stop naming it first, then its entry goes */
-fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<(), String> {
+/** Forgets the token: the settings stop naming it first, then its entry goes (tried twice). Whether the entry stayed */
+fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<bool, String> {
     let settings = Settings {
         token_slot: 0,
         ..i.settings.clone()
     };
     keep.write(&settings)?;
-    let _ = keep.delete(&i.settings.url, i.settings.token_slot);
+    let (url, slot) = (&i.settings.url, i.settings.token_slot);
+    let left = keep.delete(url, slot).is_err() && keep.delete(url, slot).is_err();
     i.settings = settings;
     i.has_token = false;
     i.start_over();
-    Ok(())
+    Ok(left)
 }
 
 pub fn quit() {
@@ -751,7 +753,10 @@ mod tests {
         let mut i = Inner::default();
         apply_save(&mut i, &keep, A, Some("one".into()), false).unwrap();
         keep.fail_delete.set(true);
-        apply_remove(&mut i, &keep).unwrap();
+        assert!(
+            apply_remove(&mut i, &keep).unwrap(),
+            "told that the entry stayed"
+        );
         assert_eq!(used(&i, &keep), (None, None));
         keep.fail_write.set(true);
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap_err();
@@ -838,7 +843,7 @@ mod tests {
         // A new token, or the token removed and entered again: no sooner read
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap();
         assert!(!i.schedule.may_read(2));
-        apply_remove(&mut i, &keep).unwrap();
+        assert!(!apply_remove(&mut i, &keep).unwrap(), "the entry went");
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap();
         assert!(!i.schedule.may_read(2));
         // Away to B and back to A: A's wait is still there

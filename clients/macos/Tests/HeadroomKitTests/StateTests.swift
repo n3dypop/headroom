@@ -127,8 +127,15 @@ final class StateTests: XCTestCase {
         var s = State()
         try s.save(url: A, token: "one", demo: false, keep: keep)
         keep.failDelete = true
-        try s.removeToken(keep: keep)
+        XCTAssertTrue(try s.removeToken(keep: keep), "told that the item stayed")
         XCTAssertEqual(used(s, keep), [nil, nil])
+    }
+
+    func testRemovingTheTokenSaysItsItemWent() throws {
+        let keep = FakeKeep()
+        var s = State()
+        try s.save(url: A, token: "one", demo: false, keep: keep)
+        XCTAssertFalse(try s.removeToken(keep: keep))
     }
 
     func testTheWaitIsKeptPerServer() throws {

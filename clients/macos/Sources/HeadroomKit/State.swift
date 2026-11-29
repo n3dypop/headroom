@@ -166,9 +166,13 @@ public struct State {
         apply(try State.persist(settings: settings, hasToken: hasToken, url: url, token: token, demo: demo, keep: keep))
     }
 
-    /** Forgets the token: persist, then apply */
-    public mutating func removeToken(keep: Keep) throws {
-        apply(try State.persistRemoval(settings: settings, keep: keep))
+    /** Forgets the token: persist, then apply. Whether its item stayed in the keychain (it couldn't be deleted, but is never read
+     * again) */
+    @discardableResult
+    public mutating func removeToken(keep: Keep) throws -> Bool {
+        let saved = try State.persistRemoval(settings: settings, keep: keep)
+        apply(saved)
+        return saved.left
     }
 
     /** A save written to the keychain and the settings file, to be applied to the state */
@@ -178,6 +182,8 @@ public struct State {
         /** A new token was stored */
         public let newEntry: Bool
         public let hasToken: Bool
+        /** The old token's item couldn't be deleted (a removal's) */
+        public var left = false
     }
 
     /** Writes a save to the keychain and the settings file (no state is touched: this can take its time, outside any lock) */
@@ -224,13 +230,15 @@ public struct State {
         return Saved(old: old, next: next, newEntry: newEntry, hasToken: keep.read(next) != nil)
     }
 
-    /** Writes a removal: the settings stop naming the token first, then its item goes */
+    /** Writes a removal: the settings stop naming the token first, then its item goes (tried twice) */
     public static func persistRemoval(settings old: Settings, keep: Keep) throws -> Saved {
         var next = old
         next.tokenSlot = 0
         try keep.write(next)
-        try? keep.delete(origin: old.url, slot: old.tokenSlot)
-        return Saved(old: old, next: next, newEntry: false, hasToken: false)
+        let gone = (try? keep.delete(origin: old.url, slot: old.tokenSlot)) != nil || (try? keep.delete(origin: old.url, slot: old.tokenSlot)) != nil
+        var saved = Saved(old: old, next: next, newEntry: false, hasToken: false)
+        saved.left = !gone
+        return saved
     }
 
     /** Applies a written save to the state (brief: the reader's results meanwhile are kept, and a read started before is not taken
