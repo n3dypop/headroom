@@ -1,0 +1,42 @@
+# Temporary: runs the packed widget extension directly, as built now and with a WidgetBundle as its entry point, to see whether
+# it stops at start (a trap in ExtensionFoundation) on a runner too
+name: Widget probe
+
+on:
+  push:
+    branches: [work/widget-crash]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Widget probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Probe
+        run: |
+          sw_vers
+          run() { "$@" >/dev/null 2>&1 & p=$!; ( sleep 8; kill $p 2>/dev/null ) & k=$!; wait $p; echo "exit: $? (133 trap, 143 still running)"; kill $k 2>/dev/null || true; }
+          probe() {
+            bash scripts/package-desktop-macos.sh > /dev/null
+            d=$(mktemp -d); tar -C "$d" -xzf dist/headroom-desktop-*-macos-arm64.tar.gz
+            b=$(ls "$d"/*/Headroom.app/Contents/PlugIns/HeadroomWidget.appex/Contents/MacOS/HeadroomWidget)
+            run "$b"
+            lldb --batch -o run -o "bt 4" -o "disassemble -f" -- "$b" 2>&1 | tail -80 || true
+          }
+          echo "=== as built (@main Widget)"
+          probe
+          echo "=== with a WidgetBundle"
+          f=clients/macos/Sources/HeadroomWidget/HeadroomWidget.swift
+          sed -i '' 's/^@main$//' "$f"
+          printf '\n@main\nstruct HeadroomWidgets: WidgetBundle {\n    var body: some Widget { UsageWidget() }\n}\n' >> "$f"
+          tail -6 "$f"
+          probe
