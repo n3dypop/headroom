@@ -28,9 +28,8 @@ jobs:
           run
           expr -l objc -O -- [[NSBundle mainBundle] bundlePath]
           expr -l objc -O -- [[NSBundle mainBundle] infoDictionary]
-          bt 16
-          script fs=[f for f in lldb.thread.frames if 'ExtensionType' in (f.GetFunctionName() or '')]; print([f.GetFunctionName() for f in fs])
-          script f=[f for f in lldb.thread.frames if 'ExtensionType in closure' in (f.GetFunctionName() or '')][0]; lldb.debugger.HandleCommand('disassemble -s %d -c 70' % f.GetSymbol().GetStartAddress().GetLoadAddress(lldb.target))
+          frame select 4
+          disassemble -f
           L
           sed -i '' 's/^          //' "$RUNNER_TEMP/p.lldb"
           echo "=== as built"
