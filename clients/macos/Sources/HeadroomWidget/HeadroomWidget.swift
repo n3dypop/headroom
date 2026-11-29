@@ -67,17 +67,17 @@ struct Provider: TimelineProvider {
     }
 }
 
-struct EntryView: View {
+struct EntryView: SwiftUI.View {
     let entry: Entry
 
-    var body: some View {
+    var body: some SwiftUI.View {
         WidgetPageView(page: entry.page).widgetBackground()
     }
 }
 
-extension View {
+extension SwiftUI.View {
     /** The widget's own background, light or dark (macOS 14: the container's, so the system can tint it) */
-    @ViewBuilder func widgetBackground() -> some View {
+    @ViewBuilder func widgetBackground() -> some SwiftUI.View {
         if #available(macOS 14.0, *) {
             containerBackground(for: .widget) { PageBackground() }
         } else {
