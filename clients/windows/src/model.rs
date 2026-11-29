@@ -1386,7 +1386,7 @@ fn error_hint(code: &str, provider: &str) -> String {
 }
 
 /** "45m", "3h", "3h 10m" below 48 hours, "3d", "3d 4h" beyond */
-fn format_duration(minutes: f64) -> String {
+pub(crate) fn format_duration(minutes: f64) -> String {
     let m = js_round(minutes).max(0.0) as i64;
     if m < 60 {
         return format!("{m}m");
@@ -1986,18 +1986,47 @@ mod tests {
     fn the_sample_is_the_widgets_own() {
         let fixture: Value = serde_json::from_str(include_str!("../tests/parity.json")).unwrap();
         let tz = TimeZone::get(fixture["time_zone"].as_str().unwrap()).unwrap();
-        let three = fixture["views"]
+        // The samples the widget offers, in its order, with its titles
+        let offered: Vec<(&str, &str)> = fixture["demo_scenarios"]
             .as_array()
             .unwrap()
             .iter()
-            .find(|v| v["name"] == "demo three")
-            .unwrap();
-        // The widget's sample was made at the first time it is shown at
-        let made = parse_time(three["shown"][0]["now"].as_str());
-        let view = sanitize_view(&crate::demo::body(made)).unwrap();
-        for s in three["shown"].as_array().unwrap() {
-            let cells = notch_model(&view, parse_time(s["now"].as_str()), &tz);
-            same(&serde_json::to_value(&cells).unwrap(), &s["cells"], "demo").unwrap();
+            .map(|s| (s["name"].as_str().unwrap(), s["title"].as_str().unwrap()))
+            .collect();
+        assert_eq!(offered, crate::demo::SCENARIOS.to_vec());
+        for (name, _) in crate::demo::SCENARIOS {
+            let case = fixture["views"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["name"] == format!("demo {name}"))
+                .unwrap_or_else(|| panic!("demo {name}"));
+            // The widget's sample was made at the first time it is shown at
+            let made = parse_time(case["shown"][0]["now"].as_str());
+            let view = sanitize_view(&crate::demo::body(name, made)).unwrap();
+            for s in case["shown"].as_array().unwrap() {
+                let now = parse_time(s["now"].as_str());
+                let at = format!("demo {name} at {}", s["now"].as_str().unwrap());
+                let cells = notch_model(&view, now, &tz);
+                same(
+                    &serde_json::to_value(&cells).unwrap(),
+                    &s["cells"],
+                    &format!("{at}: cells"),
+                )
+                .unwrap();
+                same(
+                    &serde_json::to_value(tray_model(&cells, None)).unwrap(),
+                    &s["tray"],
+                    &format!("{at}: tray"),
+                )
+                .unwrap();
+                same(
+                    &serde_json::to_value(detail_model(&view, now, &tz)).unwrap(),
+                    &s["details"],
+                    &format!("{at}: details"),
+                )
+                .unwrap();
+            }
         }
     }
 
@@ -2012,7 +2041,7 @@ mod tests {
             .find(|v| v["name"] == "demo three")
             .unwrap();
         let now = parse_time(three["shown"][0]["now"].as_str());
-        let view = sanitize_view(&crate::demo::body(now)).unwrap();
+        let view = sanitize_view(&crate::demo::body("three", now)).unwrap();
         let mut cells = notch_model(&view, now, &tz);
         // Each ring's left, as its text says (whole percents)
         let text_left = |c: &Cell| {

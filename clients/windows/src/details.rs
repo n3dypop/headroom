@@ -371,9 +371,8 @@ impl Overview {
         let snap = crate::snapshot();
         let (footer, warn) = crate::footer(&snap, now);
         let view = match snap.mode {
-            crate::Mode::Demo => {
-                model::sanitize_view(&crate::demo::body(now as f64)).map(std::sync::Arc::new)
-            }
+            crate::Mode::Demo => model::sanitize_view(&crate::demo::body(snap.demo, now as f64))
+                .map(std::sync::Arc::new),
             crate::Mode::Live => snap.view.clone(),
             crate::Mode::Setup => None,
         };
@@ -435,7 +434,7 @@ impl Overview {
             let cw = w - 2.0 * PAD;
             match snap.mode {
                 crate::Mode::Demo => {
-                    let series = crate::demo::series(view, now as f64);
+                    let series = crate::demo::series(snap.demo, view, now as f64);
                     y = self.week(view, &series, None, y, cw, now as f64, &tz)?;
                 }
                 crate::Mode::Live => {
