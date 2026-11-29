@@ -129,6 +129,11 @@ final class StateTests: XCTestCase {
         keep.failDelete = true
         XCTAssertTrue(try s.removeToken(keep: keep), "told that the item stayed")
         XCTAssertEqual(used(s, keep), [nil, nil])
+        // Asked again: still there, then gone once it can be deleted
+        XCTAssertTrue(try s.removeToken(keep: keep))
+        keep.failDelete = false
+        XCTAssertFalse(try s.removeToken(keep: keep))
+        XCTAssertTrue(s.keptItems.isEmpty)
     }
 
     func testRemovingTheTokenSaysItsItemWent() throws {

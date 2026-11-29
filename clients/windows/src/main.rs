@@ -64,6 +64,8 @@ struct Inner {
     settings: Settings,
     /** A read token is kept for the server in the settings */
     has_token: bool,
+    /** Removed tokens' entries that couldn't be deleted (never read): Remove token tries them again while the app runs */
+    left: Vec<(String, u64)>,
     /** Moves on with every change of the server, the token or the sample switch: a read started before it isn't taken */
     generation: u64,
     /** When the server in the settings may be read next */
@@ -384,19 +386,23 @@ fn apply_save(
     Ok(())
 }
 
-/** Forgets the token: the settings stop naming it first, then its entry goes (tried twice). Whether the entry stayed */
+/** Forgets the token: the settings stop naming it first, then its entry goes (tried twice), and an entry an earlier removal left
+ * is tried again. Whether an entry stayed */
 fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<bool, String> {
-    let settings = Settings {
-        token_slot: 0,
-        ..i.settings.clone()
-    };
-    keep.write(&settings)?;
-    let (url, slot) = (&i.settings.url, i.settings.token_slot);
-    let left = keep.delete(url, slot).is_err() && keep.delete(url, slot).is_err();
-    i.settings = settings;
-    i.has_token = false;
-    i.start_over();
-    Ok(left)
+    let gone = |e: &(String, u64)| keep.delete(&e.0, e.1).is_ok() || keep.delete(&e.0, e.1).is_ok();
+    if i.settings.token_slot != 0 {
+        let settings = Settings {
+            token_slot: 0,
+            ..i.settings.clone()
+        };
+        keep.write(&settings)?;
+        i.left.push((i.settings.url.clone(), i.settings.token_slot));
+        i.settings = settings;
+        i.has_token = false;
+        i.start_over();
+    }
+    i.left.retain(|e| !gone(e));
+    Ok(!i.left.is_empty())
 }
 
 pub fn quit() {
@@ -758,6 +764,12 @@ mod tests {
             "told that the entry stayed"
         );
         assert_eq!(used(&i, &keep), (None, None));
+        // Asked again: still there, then gone once it can be deleted
+        assert!(apply_remove(&mut i, &keep).unwrap());
+        keep.fail_delete.set(false);
+        assert!(!apply_remove(&mut i, &keep).unwrap());
+        assert!(keep.entries.borrow().is_empty(), "the entry went");
+        keep.fail_delete.set(true);
         keep.fail_write.set(true);
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap_err();
         assert_eq!(used(&i, &keep), (None, None));

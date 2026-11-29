@@ -520,6 +520,9 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      last 15 minutes, hour and day, and the recent use). It scrolls with the wheel or the keys. **Ctrl+Tab** moves between
      the pages, as between tabs; **Esc** closes the window. On a small screen it is made shorter to fit, but never shorter than its
      settings need (about 420 px of content after scaling): on a screen lower than that, its bottom reaches past the screen's.
+     A known limit in this preview: it is never narrower than about 860 px after scaling either, so on a narrower screen (an
+     800×600 one, or a high custom scale) the right end of the settings, such as the screen list's arrow and the end of the
+     position slider, is past the screen's edge.
    - On a screen less than 300 px high (after scaling), the card points to the tray menu instead of listing the limits that don't fit.
 5. **Settings** (**Settings…** in the tray menu, or the pages under **Settings** in Headroom's window) has four sections. Only
    **Connection** needs **Save**; the others take each change at once.

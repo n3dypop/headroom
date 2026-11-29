@@ -754,14 +754,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LOADING.with(|l| l.set(true));
                 load_screens(hwnd, &crate::prefs().display);
                 LOADING.with(|l| l.set(false));
-                refit(hwnd);
+                refit(hwnd, false);
                 LRESULT(0)
             }
             // Windows' apps turned light or dark: the window follows when its theme is System. The work area changed (the
             // taskbar moved or grew): fitted again
             WM_SETTINGCHANGE => {
                 if wp.0 as u32 == SPI_SETWORKAREA.0 {
-                    refit(hwnd);
+                    refit(hwnd, false);
                 }
                 apply_theme(hwnd);
                 crate::details::restyled();
@@ -840,7 +840,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             // Moved: fitted again to the screen it was left on
             WM_EXITSIZEMOVE => {
-                refit(hwnd);
+                refit(hwnd, true);
                 DefWindowProcW(hwnd, msg, wp, lp)
             }
             // Minimized, the Overview isn't seen: its 30-second redraw stops, and starts again when restored
@@ -936,9 +936,7 @@ fn place_overview(dlg: HWND, dpi: u32) {
         };
         let mut h = r.bottom;
         if GetMonitorInfoW(MonitorFromWindow(dlg, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
-            h = h
-                .min(info.rcWork.bottom - top.y)
-                .max(r.bottom.min(100 * dpi as i32 / 96));
+            h = h.min(info.rcWork.bottom - top.y).max(0);
         }
         let side = SIDE * dpi as i32 / 96;
         let _ = SetWindowPos(
@@ -953,9 +951,9 @@ fn place_overview(dlg: HWND, dpi: u32) {
     }
 }
 
-/** Fitted again to the screen it is on, at its own size (after a move, or when the screens or the work area change): resized only
- * when that changes its size, so a window the user moved stays where it is */
-fn refit(hwnd: HWND) {
+/** Fitted again to the screen it is on, at its own size. After the user moved it, only when that changes its size (it stays where it
+ * was left otherwise); when the screens or the work area change, also moved back inside */
+fn refit(hwnd: HWND, moved: bool) {
     unsafe {
         if IsIconic(hwnd).as_bool() {
             return;
@@ -974,7 +972,9 @@ fn refit(hwnd: HWND) {
             &now,
             dpi,
         );
-        if r.right - r.left != now.right - now.left || r.bottom - r.top != now.bottom - now.top {
+        let resized =
+            r.right - r.left != now.right - now.left || r.bottom - r.top != now.bottom - now.top;
+        if resized || (!moved && (r.left, r.top) != (now.left, now.top)) {
             let _ = SetWindowPos(
                 hwnd,
                 None,
