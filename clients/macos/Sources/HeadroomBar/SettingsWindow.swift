@@ -32,6 +32,11 @@ private let SECTION_H: CGFloat = 380
 /** The login item is read and written on this queue, one at a time (a window opened again never shows a state older than a change) */
 private let loginQueue = DispatchQueue(label: "Headroom login item")
 
+/** Waits for the login item's writes asked for so far (when quitting: a change just made is not lost) */
+func finishLoginItem() {
+    loginQueue.sync {}
+}
+
 /** The window's pages: the Overview, then the settings' sections */
 enum Page: Int, CaseIterable {
     case overview, connection, placement, appearance, behavior

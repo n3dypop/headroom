@@ -76,9 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /** Quitting waits for the settings queue: a change shown as set is in the file when the app ends (only once the app has its state;
-     * a second copy that quits at once never made one) */
+     * a second copy that quits at once never made one). The login item's writes too */
     func applicationWillTerminate(_ notification: Notification) {
         if status != nil { app.finishSaving() }
+        finishLoginItem()
     }
 
     /** Copy, paste and select all in the settings fields (an app without a Dock icon has no menu bar of its own) */
