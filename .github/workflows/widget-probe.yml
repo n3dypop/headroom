@@ -1,4 +1,5 @@
-# Temporary: runs the packed widget extension directly to find why ExtensionFoundation says "Unrecognized extension type"
+# Temporary: finds who sets EXTENSION_KIT_EXTENSION_TYPE for a working widget extension (Calendar's), which ExtensionFoundation
+# reads at start and stops without ("Unrecognized extension type")
 name: Widget probe
 
 on:
@@ -19,24 +20,37 @@ jobs:
       - name: Probe
         run: |
           set +e
-          sw_vers
-          run() { "$@" >/dev/null 2>&1 & p=$!; ( sleep 8; kill $p 2>/dev/null ) & k=$!; wait $p; echo "exit: $? (133 trap, 143 still running)"; kill $k 2>/dev/null || true; }
+          cal=$(ls -d /System/Applications/Calendar.app/Contents/PlugIns/*Widget*.appex | head -1); echo "$cal"
+          calb="$cal/Contents/MacOS/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$cal/Contents/Info.plist")"
+          echo "=== Calendar widget: load commands"
+          otool -l "$calb" | grep -E '^\s+cmd ' | sort | uniq -c
+          echo "=== Calendar widget: entry and symbols"
+          nm -m "$calb" 2>/dev/null | grep -i -E 'main|extension' | head -20
+          otool -s __TEXT __info_plist "$calb" | head -3
+          echo "=== Calendar widget run under lldb, stopping where the variable is set"
+          cat > "$RUNNER_TEMP/s.lldb" <<'L'
+          breakpoint set -n setenv
+          breakpoint set -n _EXExtension.bootstrap
+          run
+          bt 14
+          expr -l objc -O -- (char*)$x0
+          expr -l objc -O -- (char*)$x1
+          continue
+          bt 14
+          expr -l objc -O -- (char*)$x0
+          continue
+          bt 14
+          L
+          sed -i '' 's/^          //' "$RUNNER_TEMP/s.lldb"
+          ( sleep 60; pkill -9 lldb ) &
+          lldb --batch -s "$RUNNER_TEMP/s.lldb" -- "$calb" 2>&1 | grep -v -E '^\s*$' | head -150
+          echo "=== Headroom's widget: load commands"
           bash scripts/package-desktop-macos.sh > /dev/null 2>&1
           d=$(mktemp -d); tar -C "$d" -xzf dist/headroom-desktop-*-macos-arm64.tar.gz
-          app=$(ls -d "$d"/*/Headroom.app); ex="$app/Contents/PlugIns/HeadroomWidget.appex"; b="$ex/Contents/MacOS/HeadroomWidget"
-          cat > "$RUNNER_TEMP/p.lldb" <<'L'
-          run
-          expr -l objc -O -- [[NSBundle mainBundle] bundlePath]
-          expr -l objc -O -- [[NSBundle mainBundle] infoDictionary]
-          frame select 4
-          disassemble -f
-          L
-          sed -i '' 's/^          //' "$RUNNER_TEMP/p.lldb"
-          echo "=== as built"
-          lldb --batch -s "$RUNNER_TEMP/p.lldb" -- "$b" 2>&1 | grep -v -E '^\s*$' | tail -700
-          echo "=== with the keys an Xcode build adds"
-          PB=/usr/libexec/PlistBuddy; P="$ex/Contents/Info.plist"
-          for kv in "CFBundleDevelopmentRegion en" "DTPlatformName macosx" "DTSDKName macosx26.0" "NSAccentColorName AccentColor" "NSWidgetBackgroundColorName WidgetBackground"; do $PB -c "Add :${kv%% *} string ${kv#* }" "$P"; done
-          codesign -d --entitlements - --xml "$ex" > "$RUNNER_TEMP/e.plist" 2>/dev/null
-          codesign --force --sign - --entitlements "$RUNNER_TEMP/e.plist" "$ex" && codesign --force --sign - "$app"
-          run "$b"
+          b=$(ls "$d"/*/Headroom.app/Contents/PlugIns/HeadroomWidget.appex/Contents/MacOS/HeadroomWidget)
+          otool -l "$b" | grep -E '^\s+cmd ' | sort | uniq -c
+          echo "=== Headroom's widget with the variable set by hand"
+          for t in 1 2 3 4 5 6 7 8; do
+            EXTENSION_KIT_EXTENSION_TYPE=$t "$b" > "$RUNNER_TEMP/o.txt" 2>&1 & p=$!; ( sleep 5; kill $p 2>/dev/null ) & k=$!; wait $p; e=$?; kill $k 2>/dev/null
+            echo "type $t: exit $e $(head -c 200 "$RUNNER_TEMP/o.txt" | tr '\n' ' ')"
+          done
