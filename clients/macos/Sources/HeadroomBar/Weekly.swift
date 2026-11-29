@@ -48,6 +48,8 @@ enum Weekly {
     /** What was read, and the settings' generation it was read for (only the generation in use is kept). Under gotLock, which is
      * taken after the app's lock, never the other way */
     private static var got: (generation: UInt64, read: Read)?
+    /** The settings' generation in use when they last changed: a read for older settings is never stored (under gotLock) */
+    private static var settingsFloor: UInt64 = 0
     private static let gotLock = NSLock()
 
     private static func withGot<R>(_ f: (inout (generation: UInt64, read: Read)?) -> R) -> R {
@@ -96,9 +98,10 @@ enum Weekly {
                         if let points = sanitizeHistory(body, provider: p, now: now) { series.append((p, boundary, points)) }
                     }
                     let read = Read(series: series, events: events)
-                    // Never over a read for newer settings
+                    // Never for settings changed since, nor over a read for newer settings
                     Weekly.withGot { got in
-                        if !(got.map { $0.generation > generation } ?? false) { got = (generation, read) }
+                        let newer = got.map { $0.generation > generation } ?? false
+                        if generation >= Weekly.settingsFloor && !newer { got = (generation, read) }
                     }
                 case .failure:
                     wait.schedule.failed(mono)
@@ -140,7 +143,8 @@ enum Weekly {
         return .success((events, bodies))
     }
 
-    /** What was read for the settings in use: the series drawn with this view (same boundaries) and the events (nil: not read) */
+    /** What was read for the settings in use: the series drawn with this view (same boundaries) and the events (nil: not read),
+     * copied out of the lock (nothing is held while they are drawn) */
     static func shown(_ app: AppState, _ view: View) -> ([(String, [TrendPoint])], Events?) {
         let generation = app.with { $0.mode == .live ? $0.generation : nil }
         let kept = withGot { got -> (generation: UInt64, read: Read)? in
@@ -153,9 +157,13 @@ enum Weekly {
         return (series, g.read.events)
     }
 
-    /** The settings changed: what was read for them goes at once (on any thread; called under the app's lock) */
-    static func forget() {
-        withGot { $0 = nil }
+    /** The settings changed (to `generation`): what was read for the old ones goes at once, and a read for them finishing later is
+     * not stored (on any thread; called under the app's lock) */
+    static func forget(_ generation: UInt64) {
+        withGot { got in
+            got = nil
+            settingsFloor = Swift.max(settingsFloor, generation)
+        }
     }
 
     /** The window closed: a read under way stops before its next request */

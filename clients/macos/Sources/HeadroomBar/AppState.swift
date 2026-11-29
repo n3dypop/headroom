@@ -76,7 +76,7 @@ final class AppState {
                     let before = s.generation
                     s.apply(saved)
                     // New settings: the Overview's weekly series and events read for the old ones go at once
-                    if s.generation != before { Weekly.forget() }
+                    if s.generation != before { Weekly.forget(s.generation) }
                     // The save asked the keychain for these settings
                     tokenKnown = true
                     // The file now holds the prefs in use, if they didn't change meanwhile
@@ -167,7 +167,7 @@ final class AppState {
                 with { s in
                     let before = s.generation
                     s.apply(saved)
-                    if s.generation != before { Weekly.forget() }
+                    if s.generation != before { Weekly.forget(s.generation) }
                     s.keptItems = saved.kept
                     // The whole file was written: it holds the prefs in use, if they didn't change meanwhile
                     if s.settings.prefs == saved.next.prefs {
