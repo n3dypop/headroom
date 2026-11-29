@@ -270,7 +270,7 @@ pub fn event_phrase(e: &Event) -> String {
 /** The short name of an event's limit ("5h", "Weekly", "Argon weekly"), None for one without a limit */
 pub fn event_limit(e: &Event) -> Option<String> {
     let id = e.window_id.as_deref()?;
-    let name = window_name_of(id, e.label.as_deref().unwrap_or(id));
+    let name = window_name_of(id, e.label.as_deref().unwrap_or(""));
     Some(match e.scope.as_deref().filter(|s| !s.is_empty()) {
         Some(scope) => format!("{} {}", detail_scope_name(scope), name.to_lowercase()),
         None => name,

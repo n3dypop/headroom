@@ -10,6 +10,8 @@ mod glass;
 mod keep;
 mod model;
 mod notch;
+mod notifier;
+mod notify;
 mod prefs;
 mod ringicon;
 mod schedule;
@@ -102,8 +104,10 @@ impl Inner {
     /** New settings: what was read before is dropped and a read started before is not taken (its timing still counts) */
     fn start_over(&mut self) {
         self.generation += 1;
-        // The Overview's weekly series and events too (the state's lock is taken after this one, never the other way)
+        // The Overview's weekly series and events too, and what the notifications told (their locks are taken after this one,
+        // never the other way)
         weekly::forget(self.generation);
+        notifier::forget(self.generation, &self.settings.url);
         self.view = None;
         self.error = None;
         self.fetched_at = None;
@@ -183,6 +187,30 @@ pub fn live_job() -> Option<(u64, String, Settings)> {
     (mode_of(&i) == Mode::Live).then(|| (i.generation, i.settings.url.clone(), i.settings.clone()))
 }
 
+/** What the notifications go by, taken together: whether in live mode, the settings' generation, the server, the view shown and
+ * the two switches */
+pub struct NotifyJob {
+    pub live: bool,
+    pub generation: u64,
+    pub server: String,
+    pub view: Option<Arc<View>>,
+    pub alerts: bool,
+    pub reminders: bool,
+}
+
+pub fn notify_job() -> NotifyJob {
+    let i = inner();
+    let live = mode_of(&i) == Mode::Live;
+    NotifyJob {
+        live,
+        generation: i.generation,
+        server: i.settings.url.clone(),
+        view: if live { i.view.clone() } else { None },
+        alerts: i.settings.prefs.notify_alerts,
+        reminders: i.settings.prefs.notify_reminders,
+    }
+}
+
 /** The line under the card: where the values come from and how old they are; and whether it warns */
 pub fn footer(s: &Snapshot, now: i64) -> (String, bool) {
     match s.mode {
@@ -257,6 +285,8 @@ pub fn set_prefs(p: prefs::Prefs, write: bool) -> Result<(), String> {
         apply_prefs(&mut i, &OsKeep, p, write)
     };
     notch::post_place();
+    // The notifications' switches may have changed: the reminders planned again
+    notch::post_state();
     saved
 }
 
@@ -478,21 +508,34 @@ fn reader(rx: mpsc::Receiver<()>) {
                     i.generation,
                     i.settings.url.clone(),
                     server::read_token(&i.settings),
+                    i.settings.prefs.notify_alerts,
+                    i.settings.prefs.notify_reminders,
                 )
             })
         };
-        if let Some((generation, url, token)) = job {
+        if let Some((generation, url, token, alerts, reminders)) = job {
             let result = token
+                .as_deref()
                 .ok_or(ReadError::NotSetUp)
-                .and_then(|token| server::read_view(&url, &token, &server::local_time_zone()));
+                .and_then(|token| server::read_view(&url, token, &server::local_time_zone()));
             // Checked before taking the lock (a large answer doesn't hold up the screen)
             let checked = result.map(|body| model::sanitize_view(&body));
-            let mut i = inner();
-            if i.generation == generation {
-                take_result(&mut i, checked, now_ms(), mono_ms());
-            } else {
-                // Settings changed meanwhile: the result isn't shown, but the server was read, so its 5 minutes count
-                i.schedule_of(&url).read_anyway(mono_ms());
+            let read = matches!(checked, Ok(Some(_)));
+            let view = {
+                let mut i = inner();
+                if i.generation == generation {
+                    take_result(&mut i, checked, now_ms(), mono_ms());
+                    i.view.clone().filter(|_| read)
+                } else {
+                    // Settings changed meanwhile: the result isn't shown, but the server was read, so its 5 minutes count
+                    i.schedule_of(&url).read_anyway(mono_ms());
+                    None
+                }
+            };
+            // After a read that worked, the new events (shown first: the events' read doesn't hold up the view)
+            if let (Some(view), Some(token)) = (view, token.as_deref()) {
+                notch::post_state();
+                notifier::after_read(generation, &url, token, &view, alerts, reminders);
             }
         }
         let wait = {

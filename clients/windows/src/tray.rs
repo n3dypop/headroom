@@ -1,8 +1,11 @@
 //! The tray icon: its ring shows what is left (the mean over the providers, see ringicon.rs), its tooltip says it per provider;
 //! a click opens Headroom's window, and its menu lists each provider, then Open Headroom, Refresh now, Settings… and Quit.
+//! The notifications are its balloons, one at a time (a click on one opens the Overview); its window also keeps the time
+//! reminders' timer.
 
 use crate::model::Tray;
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -16,6 +19,18 @@ const ID_QUIT: u32 = 102;
 const ID_OPEN: u32 = 103;
 /** The provider lines' ids (shown dimmed: they only read out) */
 const ID_LINES: u32 = 200;
+/** A notification is waiting to be shown */
+const WM_APP_NOTIFY: u32 = WM_APP + 6;
+/** The next time reminder's time */
+const T_REMIND: usize = 1;
+/** A balloon Windows never said it closed (in quiet hours it isn't shown) is taken as closed after this */
+const T_BALLOON: usize = 2;
+const BALLOON_MAX_MS: u32 = 30_000;
+/** The longest a timer is set for (Windows' limit) */
+const TIMER_MAX_MS: f64 = 2_147_483_647.0;
+
+/** The tray's window, for the reader's thread to tell it a notification is waiting */
+static HWND_VALUE: AtomicIsize = AtomicIsize::new(0);
 
 struct State {
     hwnd: HWND,
@@ -32,6 +47,8 @@ struct State {
     sent: bool,
     /** Sent when Explorer starts again: the icon must be added again */
     taskbar_created: u32,
+    /** A balloon is shown (the next waits for it to close) */
+    balloon: bool,
 }
 
 thread_local! {
@@ -134,6 +151,93 @@ pub fn remove() {
     }
 }
 
+/** A text cut to fit a field with its ending zero (never splitting a character) */
+fn fit_into(dst: &mut [u16], s: &str) {
+    wide_into(
+        dst,
+        crate::model::utf16_prefix(s, dst.len().saturating_sub(1)),
+    );
+}
+
+/** Tells the tray's window (from any thread) that a notification is waiting */
+pub fn post_notify() {
+    let h = HWND_VALUE.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(h as *mut _)), WM_APP_NOTIFY, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/** The time reminders' timer: set for `ms` from now, or stopped (None). The window's thread only */
+pub fn remind_in(ms: Option<f64>) {
+    let Some(hwnd) = TRAY.with(|t| t.try_borrow().ok().and_then(|t| t.as_ref().map(|s| s.hwnd)))
+    else {
+        return;
+    };
+    unsafe {
+        match ms {
+            // A moment after its time, so it is due when the timer comes
+            Some(ms) => {
+                let ms = (ms.max(0.0) + 250.0).min(TIMER_MAX_MS) as u32;
+                SetTimer(Some(hwnd), T_REMIND, ms, None);
+            }
+            None => {
+                let _ = KillTimer(Some(hwnd), T_REMIND);
+            }
+        }
+    }
+}
+
+/** Shows the next notification waiting as the icon's balloon, unless one is shown (or the icon isn't in the tray yet) */
+fn pump() {
+    loop {
+        let ready = TRAY.with(|t| {
+            t.try_borrow()
+                .ok()
+                .and_then(|t| t.as_ref().map(|s| (s.hwnd, s.added && !s.balloon)))
+        });
+        let Some((hwnd, true)) = ready else { return };
+        let Some((title, body)) = crate::notifier::next() else {
+            return;
+        };
+        let mut d = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_INFO,
+            // Not shown in quiet hours (Windows' focus or presentation)
+            dwInfoFlags: NIIF_NONE | NIIF_RESPECT_QUIET_TIME,
+            ..Default::default()
+        };
+        fit_into(&mut d.szInfoTitle, &title);
+        fit_into(&mut d.szInfo, &body);
+        // One the shell doesn't take is dropped, and the next tried
+        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) }.as_bool() {
+            TRAY.with(|t| {
+                if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
+                    s.balloon = true;
+                }
+            });
+            unsafe { SetTimer(Some(hwnd), T_BALLOON, BALLOON_MAX_MS, None) };
+            return;
+        }
+    }
+}
+
+/** The balloon closed (or is taken as closed): the next one */
+fn balloon_closed(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), T_BALLOON);
+    }
+    TRAY.with(|t| {
+        if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
+            s.balloon = false;
+        }
+    });
+    pump();
+}
+
 /** The icon's data as shown now (None while the state is in use or gone) */
 fn current() -> Option<NOTIFYICONDATAW> {
     TRAY.with(|t| t.try_borrow().ok().and_then(|t| t.as_ref().map(data)))
@@ -199,7 +303,29 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             crate::settings::open_overview();
         } else if event == WM_RBUTTONUP {
             show_menu(hwnd);
+        } else if event == NIN_BALLOONUSERCLICK {
+            // A click on a notification opens the Overview
+            crate::settings::open_overview();
+            balloon_closed(hwnd);
+        } else if event == NIN_BALLOONTIMEOUT || event == NIN_BALLOONHIDE {
+            balloon_closed(hwnd);
         }
+        return LRESULT(0);
+    }
+    if msg == WM_APP_NOTIFY {
+        pump();
+        return LRESULT(0);
+    }
+    if msg == WM_TIMER && wp.0 == T_REMIND {
+        unsafe {
+            let _ = KillTimer(Some(hwnd), T_REMIND);
+        }
+        // Planned again from the view now (which sets the timer for the next one)
+        crate::notifier::replan();
+        return LRESULT(0);
+    }
+    if msg == WM_TIMER && wp.0 == T_BALLOON {
+        balloon_closed(hwnd);
         return LRESULT(0);
     }
     let created = TRAY.with(|t| {
@@ -214,8 +340,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
                     s.added = ok;
                     s.sent = ok;
+                    // A balloon shown before went with the old taskbar
+                    s.balloon = false;
                 }
             });
+            pump();
         }
         return LRESULT(0);
     }
@@ -300,11 +429,13 @@ pub fn create() -> Result<()> {
                 tooltip: "Headroom".to_string(),
             },
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
+            balloon: false,
         };
         let mut state = state;
         state.added = add(&data(&state));
         state.sent = state.added;
         TRAY.with(|t| *t.borrow_mut() = Some(state));
+        HWND_VALUE.store(hwnd.0 as isize, Ordering::SeqCst);
     }
     Ok(())
 }

@@ -138,7 +138,7 @@ pub struct Provider {
 }
 
 impl Provider {
-    fn window(&self, id: &str) -> Option<&Window> {
+    pub(crate) fn window(&self, id: &str) -> Option<&Window> {
         self.windows.iter().find(|w| w.id == id)
     }
 }
@@ -570,7 +570,7 @@ fn recent_settled_at(w: &Window) -> Option<f64> {
 
 /** A provider's overall 5-hour limit can't be used while its overall weekly limit is used up: until the weekly one resets, the
  * 5-hour one is shown used up too, resetting when the weekly one does. None: the limit as it is */
-fn held_by_weekly(w: &Window, p: Option<&Provider>, now: f64) -> Option<Window> {
+pub(crate) fn held_by_weekly(w: &Window, p: Option<&Provider>, now: f64) -> Option<Window> {
     let p = p?;
     let main = |id: &str| p.main_window_ids.iter().any(|x| x == id);
     if w.id != "five_hour"
@@ -596,7 +596,7 @@ fn held_by_weekly(w: &Window, p: Option<&Provider>, now: f64) -> Option<Window> 
 }
 
 /** A limit at draw time; with its provider, a 5-hour limit held by a used-up weekly one is shown used up (held_by_weekly) */
-fn at_display_time(raw: &Window, now: f64, p: Option<&Provider>) -> Shown {
+pub(crate) fn at_display_time(raw: &Window, now: f64, p: Option<&Provider>) -> Shown {
     let held = held_by_weekly(raw, p, now);
     let w = held.as_ref().unwrap_or(raw);
     let reset = parse_time(w.resets_at.as_deref());
@@ -870,10 +870,10 @@ fn freshness_of(view: &View, provider: &str, now: f64) -> &'static str {
 
 // ---- Bars and forecasts ----
 
-struct Projection {
-    consume: f64,
-    runs_out: bool,
-    at: Option<f64>,
+pub(crate) struct Projection {
+    pub(crate) consume: f64,
+    pub(crate) runs_out: bool,
+    pub(crate) at: Option<f64>,
 }
 
 /** A limit's forecast as the weekly chart draws it (from the limit as the server sent it): whether it runs out before the reset,
@@ -894,7 +894,7 @@ pub(crate) fn pace_of(w: &Window) -> Option<f64> {
 }
 
 /** Of the remaining part, what will likely be used before the reset; or that it runs out first, and when */
-fn projection_of(s: &Shown, now: f64) -> Option<Projection> {
+pub(crate) fn projection_of(s: &Shown, now: f64) -> Option<Projection> {
     let w = &s.w;
     if s.reset_passed || w.used_percent >= 100.0 || !matches!(w.confidence, Some("high" | "medium"))
     {
@@ -988,7 +988,7 @@ struct TimeShort {
 }
 
 /** "18:10" within 24 hours, "Fri 18:10" beyond */
-fn clock_text(date: f64, now: f64, tz: &TimeZone) -> String {
+pub(crate) fn clock_text(date: f64, now: f64, tz: &TimeZone) -> String {
     let Ok(t) = Timestamp::from_millisecond(date as i64) else {
         return String::new();
     };
@@ -1365,8 +1365,8 @@ const DETAIL_ERROR_NAMES: [(&str, &str); 2] = [
 const NOT_SET_UP: &str = "Not set up";
 const NOT_SET_UP_HINT: &str = "Not turned on on any PC, or no value sent yet. Gemini is on by default only on Windows 11 with a checked agy; elsewhere set enabled = true under [gemini] in config.toml, and set up Antigravity's statusLine (docs/install.md 2.8)";
 const DENIED_HINT: &str = "The service denied access, so fetching stopped on every PC. Check the account, then on a PC run the command headroom status shows (headroom collect --provider <name> --resume-access <stop>)";
-const SYMBOL_RESET: &str = "↻";
-const SYMBOL_RUNOUT: &str = "⚠\u{fe0e}";
+pub(crate) const SYMBOL_RESET: &str = "↻";
+pub(crate) const SYMBOL_RUNOUT: &str = "⚠\u{fe0e}";
 const SYMBOL_LASTS: &str = "✓";
 const SYMBOL_LIMIT: &str = "⊘";
 const SYMBOL_PACE: &str = "↗\u{fe0e}";
@@ -1453,7 +1453,7 @@ fn truthy(s: &Option<String>) -> bool {
 }
 
 /** The reset time, when it is still ahead */
-fn reset_date(s: &Shown, now: f64) -> Option<f64> {
+pub(crate) fn reset_date(s: &Shown, now: f64) -> Option<f64> {
     if !truthy(&s.w.resets_at) || s.reset_passed {
         return None;
     }

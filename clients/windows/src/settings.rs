@@ -1,6 +1,7 @@
-//! Headroom's window: a sidebar with the Overview (details.rs: every limit and its facts) and the settings, in four sections:
-//! Connection (the server, the read token, which goes to the credential store only, and the sample switch; saved with Save),
-//! Placement, Appearance and Behavior (each change is shown and saved at once). Light or dark as the theme says.
+//! Headroom's window: a sidebar with the Overview (details.rs: every limit and its facts) and the settings, in five sections:
+//! Notifications (limit alerts and time reminders), Connection (the server, the read token, which goes to the credential store
+//! only, and the sample switch; saved with Save), Placement, Appearance and Behavior (each change but the connection's is shown and
+//! saved at once). Light or dark as the theme says.
 
 use crate::prefs::{FoldDelay, OpenOn, Prefs, Size, Theme, Tint};
 use std::cell::{Cell, RefCell};
@@ -67,6 +68,13 @@ const ID_FOLD_LABEL: i32 = 72;
 const ID_FOLD: i32 = 73;
 const ID_FULL: i32 = 74;
 const ID_STARTUP: i32 = 75;
+// Notifications
+const ID_NOTIFY_LABEL: i32 = 80;
+const ID_ALERTS: i32 = 81;
+const ID_ALERTS_HINT: i32 = 82;
+const ID_REMINDERS: i32 = 83;
+const ID_REMINDERS_HINT: i32 = 84;
+const ID_NOTIFY_HINT: i32 = 85;
 // The settings' sections
 const ID_STATUS: i32 = 14;
 /** Save is the default button (Enter, in Connection); Esc closes the window */
@@ -93,10 +101,12 @@ const STYLE: WINDOW_STYLE = WINDOW_STYLE(
 const OVERVIEW: usize = 0;
 const CONNECTION: usize = 1;
 const APPEARANCE: usize = 3;
+const NOTIFICATIONS: usize = 5;
 /** The sidebar's entries, in a list box the keyboard reaches: name and page (None: a heading, not chosen) */
-const NAV: [(&str, Option<usize>); 6] = [
+const NAV: [(&str, Option<usize>); 7] = [
     ("Overview", Some(OVERVIEW)),
     ("Settings", None),
+    ("Notifications", Some(NOTIFICATIONS)),
     ("Connection", Some(CONNECTION)),
     ("Placement", Some(2)),
     ("Appearance", Some(APPEARANCE)),
@@ -323,6 +333,8 @@ fn load_prefs(dlg: HWND) {
     fill_named(dlg, ID_OPEN, &OPENS, p.open_on);
     fill_named(dlg, ID_FOLD, &DELAYS, p.fold_delay);
     check(dlg, ID_FULL, p.hide_fullscreen);
+    check(dlg, ID_ALERTS, p.notify_alerts);
+    check(dlg, ID_REMINDERS, p.notify_reminders);
     load_icons(dlg, &p);
     check(dlg, ID_STARTUP, crate::startup::enabled());
     enable_glass(dlg, p.theme == Theme::Glass);
@@ -394,6 +406,8 @@ fn prefs_shown(dlg: HWND) -> Prefs {
         fold_delay: selected(dlg, ID_FOLD, &DELAYS, d.fold_delay),
         motion: checked(dlg, ID_MOTION),
         hide_fullscreen: checked(dlg, ID_FULL),
+        notify_alerts: checked(dlg, ID_ALERTS),
+        notify_reminders: checked(dlg, ID_REMINDERS),
         // A provider whose second icon isn't there now keeps its choice (the icon may come back)
         alt_icons: {
             let has = ALT_HAS.with(Cell::get);
@@ -494,7 +508,9 @@ fn command(dlg: HWND, id: i32, code: u32) {
         ID_SCREEN | ID_SIZE | ID_THEME | ID_TINT | ID_OPEN | ID_FOLD if code == CBN_SELCHANGE => {
             take_prefs(dlg, true)
         }
-        ID_BACKDROP | ID_MOTION | ID_FULL if code == BN_CLICKED => take_prefs(dlg, true),
+        ID_BACKDROP | ID_MOTION | ID_FULL | ID_ALERTS | ID_REMINDERS if code == BN_CLICKED => {
+            take_prefs(dlg, true)
+        }
         _ if ID_ALT.contains(&id) && code == BN_CLICKED => take_prefs(dlg, true),
         ID_STARTUP if code == BN_CLICKED => {
             let on = checked(dlg, ID_STARTUP);
@@ -783,6 +799,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     ID_SCREEN_HINT,
                     ID_BACKDROP_HINT,
                     ID_ICONS_HINT,
+                    ID_ALERTS_HINT,
+                    ID_REMINDERS_HINT,
+                    ID_NOTIFY_HINT,
                     ID_POS_TOP,
                     ID_POS_MID,
                     ID_POS_BOTTOM,
@@ -1111,6 +1130,10 @@ const X: i32 = SIDE + 32;
 const CW: i32 = WIDTH - SIDE - 64;
 const LEAD: &str = "Shows the usage limits your Headroom server has. It reads the server every 5 minutes at most, and never touches Claude, Codex or Gemini itself.";
 const BACKDROP_HINT: &str = "While the notch is open it reads the part of the screen right behind it, in memory only: nothing is saved or sent. While this is on, screenshots and recordings leave the notch out. Off, it only looks like glass.";
+const ALERTS_HINT: &str = "A limit reached and usable again, 80% of a weekly or monthly limit, the PCs no longer sending values, a sign-in needed. With time reminders off, also a limit about to run out.";
+const REMINDERS_HINT: &str =
+    "15 minutes before a limit is forecast to run out, and when a used-up limit resets.";
+const NOTIFY_HINT: &str = "Told while Headroom runs and reads the server (not with the sample), as Windows notifications: Windows' notification settings decide how they show. A click on one opens the Overview.";
 
 fn controls() -> Vec<Control> {
     let tab = WS_TABSTOP.0;
@@ -1229,6 +1252,28 @@ fn controls() -> Vec<Control> {
             ID_STARTUP,
             (X, 190, CW, 22),
             4,
+        ),
+        // Notifications
+        head("Notifications", ID_NOTIFY_LABEL, (X, 32, CW, 18), NOTIFICATIONS),
+        check("Limit alerts", ID_ALERTS, (X, 58, CW, 22), NOTIFICATIONS),
+        label(
+            ALERTS_HINT,
+            ID_ALERTS_HINT,
+            (X + 24, 82, CW - 24, 52),
+            NOTIFICATIONS,
+        ),
+        check("Time reminders", ID_REMINDERS, (X, 142, CW, 22), NOTIFICATIONS),
+        label(
+            REMINDERS_HINT,
+            ID_REMINDERS_HINT,
+            (X + 24, 166, CW - 24, 34),
+            NOTIFICATIONS,
+        ),
+        label(
+            NOTIFY_HINT,
+            ID_NOTIFY_HINT,
+            (X, 214, CW, 52),
+            NOTIFICATIONS,
         ),
         // In every section
         Control {

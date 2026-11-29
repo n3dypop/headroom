@@ -681,6 +681,8 @@ impl Notch {
         );
         // Headroom's window shows the same values
         crate::details::changed();
+        // The time reminders planned again from it
+        crate::notifier::replan();
         if self.card.is_some_and(|i| i >= self.cells.len().max(1)) {
             self.card = Some(0);
         }
