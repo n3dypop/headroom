@@ -82,14 +82,21 @@ public struct UpdateState: Equatable {
     }
 
     /** Takes an answer read at `now` (nil when it failed or wasn't a release: only the time counts then, and the next try is the next
-     * day's). Returns the version to tell of now: newer than `current` and not told before */
-    public mutating func took(_ version: Version?, now: Double, current: Version) -> Version? {
+     * day's) */
+    public mutating func took(_ version: Version?, now: Double) {
         checkedAt = now
-        guard let v = version else { return nil }
-        newest = v
-        guard v > current, told.map({ v > $0 }) ?? true else { return nil }
-        told = v
+        if let version { newest = version }
+    }
+
+    /** The version to tell of: newer than `current` and not told before */
+    public func toTell(_ current: Version) -> Version? {
+        guard let v = available(current), told.map({ v > $0 }) ?? true else { return nil }
         return v
+    }
+
+    /** A version's notification was shown: it isn't told again */
+    public mutating func didTell(_ v: Version) {
+        if told.map({ v > $0 }) ?? true { told = v }
     }
 
     public var json: JSON {

@@ -106,19 +106,34 @@ final class Updates {
             busy = false
             // A failure counts as the day's check (tried again the next day), and says nothing
             var next = state
-            let tell = next.took(version, now: Double(nowMs()), current: current)
+            next.took(version, now: Double(nowMs()))
             save(next)
-            if let tell, on { notifier.tellUpdate(tell) }
             onChange?()
+            // Told once: marked so only when its notification was shown (a refusal, or the switch turned off meanwhile, tells it
+            // with a later check)
+            guard on, let tell = state.toTell(current) else { return }
+            notifier.tellUpdate(tell) { [self] shown in
+                guard shown else { return }
+                var told = state
+                told.didTell(tell)
+                save(told)
+                // Turned off while it was being shown: it goes
+                if !on { notifier.forgetUpdate(tell) }
+            }
         }
     }
 
-    /** The prefs changed: turned on, asks at once when the last time is an hour old; turned off, the notice goes */
+    /** The prefs changed: turned on, asks at once when the last time is an hour old; turned off, the notice goes (the menu item
+     * and the notification) */
     func prefsChanged() {
         let now = on
         if now == wasOn { return }
         wasOn = now
-        if now { check(age: UPDATE_TURNED_ON_MS) }
+        if now {
+            check(age: UPDATE_TURNED_ON_MS)
+        } else {
+            for v in [state.told, state.newest].compactMap({ $0 }) { notifier.forgetUpdate(v) }
+        }
         onChange?()
     }
 

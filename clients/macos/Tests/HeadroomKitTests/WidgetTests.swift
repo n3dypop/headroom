@@ -154,10 +154,13 @@ final class WidgetTests: XCTestCase {
         s.settings = Settings(url: "https://headroom.example.com", tokenSlot: 1)
         s.hasToken = true
         s.showCached(cache)
-        // At start, marked as the last values, of the time they were saved (over what the widget had)
+        // At start, marked as the last values, of the time they were saved or the later one the widget had for them
         let shown = try XCTUnwrap(WidgetSnapshot.of(s, series: [], previous: WidgetSnapshot(mode: .live, view: widgetView(body), readAt: now)))
         XCTAssertTrue(shown.stale)
-        XCTAssertEqual(shown.readAt, now - 30 * 60_000)
+        XCTAssertEqual(shown.readAt, now, "the widget's file has a later time for the same values")
+        XCTAssertEqual(try XCTUnwrap(WidgetSnapshot.of(s, series: [], previous: nil)).readAt, now - 30 * 60_000)
+        let otherValues = WidgetSnapshot(mode: .live, view: widgetView(demoBody(now)), readAt: now)
+        XCTAssertEqual(try XCTUnwrap(WidgetSnapshot.of(s, series: [], previous: otherValues)).readAt, now - 30 * 60_000)
         XCTAssertEqual(shown.view, widgetView(body))
         XCTAssertTrue(shown.cached(at: now))
         // A failed read: the same

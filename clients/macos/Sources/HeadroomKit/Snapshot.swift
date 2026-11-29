@@ -98,10 +98,12 @@ public struct WidgetSnapshot: Equatable {
             }
             let rank = { (b: JSON) in PROVIDER_ORDER.firstIndex(of: b["provider"]?.string ?? "") ?? PROVIDER_ORDER.count }
             bodies.sort { rank($0) < rank($1) }
-            // The values saved before the app started are the last ones read, of the time they were saved
+            // The values saved before the app started are the last ones read, of the time they were saved (or of the later time the
+            // widget's file has for the same values)
             if let saved = s.cachedAt {
-                return WidgetSnapshot(mode: .live, view: widgetView(body), readAt: saved.isFinite ? saved : nil, stale: true, series: bodies,
-                                      altIcons: icons)
+                let shown = widgetView(body)
+                let times = [saved, previous?.view == shown ? previous?.readAt : nil].compactMap { $0 }.filter(\.isFinite)
+                return WidgetSnapshot(mode: .live, view: shown, readAt: times.max(), stale: true, series: bodies, altIcons: icons)
             }
             return WidgetSnapshot(mode: .live, view: widgetView(body), readAt: s.fetchedAt.map { Double($0) }, stale: s.error != nil,
                                   series: bodies, altIcons: icons)

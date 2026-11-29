@@ -272,39 +272,51 @@ final class Notifier: NSObject {
         }
     }
 
-    /** A newer version is out: told once (the update notice has its own switch, so this is shown whatever the alerts' are) */
-    func tellUpdate(_ v: Version) {
-        guard Self.available else { return }
+    /** A newer version is out (the update notice has its own switch, so this is shown whatever the alerts' are); `done` says, on
+     * the main thread, whether the notification was shown (not when notifying isn't allowed) */
+    func tellUpdate(_ v: Version, done: @escaping (Bool) -> Void) {
+        guard Self.available else { return done(false) }
         asked = true
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self else { return done(false) }
                 self.readAuthorization()
                 self.onAuthorization?()
-                if granted {
-                    self.post(id: UPDATE_NOTICE + v.description, title: "Headroom v\(v) is available",
-                              body: "Choose Update to v\(v)… in Headroom's menu bar menu.", provider: "update")
+                guard granted else { return done(false) }
+                self.post(id: UPDATE_NOTICE + v.description, title: "Headroom v\(v) is available",
+                          body: "Choose Update to v\(v)… in Headroom's menu bar menu.", provider: "update") { shown in
+                    DispatchQueue.main.async { done(shown) }
                 }
             }
         }
     }
 
-    /** One notification, grouped by provider */
-    private func post(id: String, title: String, body: String, provider: String?) {
+    /** The update notice of a version goes from Notification Center (the switch was turned off) */
+    func forgetUpdate(_ v: Version) {
+        guard Self.available else { return }
+        let id = UPDATE_NOTICE + v.description
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+    }
+
+    /** One notification, grouped by provider; `added` says whether the system took it */
+    private func post(id: String, title: String, body: String, provider: String?, added: ((Bool) -> Void)? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         content.threadIdentifier = "headroom.\(provider ?? "all")"
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { _ in }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+            added?(error == nil)
+        }
     }
 }
 
-/** The notification center's delegate: set before the app finishes launching (so a click that started it is handled), and told
- * where to open once the app has its window. Shown also while Headroom is the active app; a click opens the Overview */
 /** The update notice's identifier, before its version: a click on it opens that version's release page */
 private let UPDATE_NOTICE = "headroom.update.v"
 
+/** The notification center's delegate: set before the app finishes launching (so a click that started it is handled), and told
+ * where to open once the app has its window. Shown also while Headroom is the active app; a click opens the Overview */
 final class NotificationClicks: NSObject, UNUserNotificationCenterDelegate {
     /** A click came before the app could open its window */
     private var clicked = false

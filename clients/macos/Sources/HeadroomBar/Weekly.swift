@@ -91,7 +91,8 @@ enum Weekly {
      * the series only, wanted while the settings stay, the Overview's events kept as they were */
     static func want(_ app: AppState, forWidget: Bool = false) {
         let job = app.with { s -> (UInt64, Settings, View)? in
-            guard s.mode == .live, let view = s.view else { return nil }
+            // Not for the values saved before the app started: once a read has brought a view
+            guard s.mode == .live, s.cachedAt == nil, let view = s.view else { return nil }
             return (s.generation, s.settings, view)
         }
         guard let (generation, settings, view) = job else { return }
