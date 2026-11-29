@@ -73,7 +73,8 @@ fn data(s: &State) -> NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
         hWnd: s.hwnd,
         uID: 1,
-        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        // Version 4 shows the tooltip only when asked
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
         uCallbackMessage: crate::WM_APP_TRAY,
         hIcon: s.icon,
         ..Default::default()
@@ -83,9 +84,20 @@ fn data(s: &State) -> NOTIFYICONDATAW {
 }
 
 /** Adds the icon to the tray; whether the shell has it now. Adding fails when it is there already (Windows also says the
- * taskbar was made again after a DPI change, with the icon still in it): then it is changed in place */
+ * taskbar was made again after a DPI change, with the icon still in it): then it is changed in place. Its messages are asked in
+ * version 4's form (the event in the low word, the balloons' closing and clicks told) */
 fn add(d: &NOTIFYICONDATAW) -> bool {
-    unsafe { Shell_NotifyIconW(NIM_ADD, d).as_bool() || Shell_NotifyIconW(NIM_MODIFY, d).as_bool() }
+    let ok = unsafe {
+        Shell_NotifyIconW(NIM_ADD, d).as_bool() || Shell_NotifyIconW(NIM_MODIFY, d).as_bool()
+    };
+    if ok {
+        let mut v = *d;
+        v.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_SETVERSION, &v);
+        }
+    }
+    ok
 }
 
 /** Shows new lines, a new tooltip and what is left on the icon (only when they changed). `left`: 0 to 1, None for the icon's
@@ -124,6 +136,10 @@ pub fn set(next: Tray, left: Option<f64>) {
                 s.sent = ok;
             }
         });
+        // In the tray again: the notifications waiting meanwhile are shown
+        if !added && ok {
+            post_notify();
+        }
     }
 }
 
@@ -191,37 +207,45 @@ pub fn remind_in(ms: Option<f64>) {
 
 /** Shows the next notification waiting as the icon's balloon, unless one is shown (or the icon isn't in the tray yet) */
 fn pump() {
-    loop {
-        let ready = TRAY.with(|t| {
-            t.try_borrow()
-                .ok()
-                .and_then(|t| t.as_ref().map(|s| (s.hwnd, s.added && !s.balloon)))
-        });
-        let Some((hwnd, true)) = ready else { return };
-        let Some((title, body)) = crate::notifier::next() else {
-            return;
-        };
-        let mut d = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: 1,
-            uFlags: NIF_INFO,
-            // Not shown in quiet hours (Windows' focus or presentation)
-            dwInfoFlags: NIIF_NONE | NIIF_RESPECT_QUIET_TIME,
-            ..Default::default()
-        };
-        fit_into(&mut d.szInfoTitle, &title);
-        fit_into(&mut d.szInfo, &body);
-        // One the shell doesn't take is dropped, and the next tried
-        if unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) }.as_bool() {
-            TRAY.with(|t| {
-                if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
-                    s.balloon = true;
+    let ready = TRAY.with(|t| {
+        t.try_borrow()
+            .ok()
+            .and_then(|t| t.as_ref().map(|s| (s.hwnd, s.added && !s.balloon)))
+    });
+    let Some((hwnd, true)) = ready else { return };
+    let Some(note) = crate::notifier::next() else {
+        return;
+    };
+    let mut d = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_INFO,
+        // Not shown in the first hour after a new user's first sign-in (Windows' own quiet time; Do not disturb is Windows'
+        // own setting either way)
+        dwInfoFlags: NIIF_NONE | NIIF_RESPECT_QUIET_TIME,
+        ..Default::default()
+    };
+    fit_into(&mut d.szInfoTitle, &note.title);
+    fit_into(&mut d.szInfo, &note.body);
+    // Marked shown before the call: a balloon message handled during it doesn't start another over this one
+    let set_balloon = |on: bool| {
+        TRAY.with(|t| {
+            if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
+                s.balloon = on;
+                // Not taken: the icon is likely gone from the tray (added again with the next change, which shows it)
+                if !on {
+                    s.added = false;
                 }
-            });
-            unsafe { SetTimer(Some(hwnd), T_BALLOON, BALLOON_MAX_MS, None) };
-            return;
-        }
+            }
+        })
+    };
+    set_balloon(true);
+    if unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) }.as_bool() {
+        unsafe { SetTimer(Some(hwnd), T_BALLOON, BALLOON_MAX_MS, None) };
+    } else {
+        set_balloon(false);
+        crate::notifier::put_back(note);
     }
 }
 
