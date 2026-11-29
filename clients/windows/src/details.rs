@@ -119,6 +119,8 @@ struct Overview {
     dpi: f32,
     icons: Vec<(&'static str, Icon)>,
     icons_stale: bool,
+    /** Paints in a row that failed: retried at once only a few times (the 30-second redraw tries again after) */
+    fails: u32,
     /** How far it is scrolled, and how tall the content was when last drawn (DIPs) */
     scroll: f32,
     height: f32,
@@ -226,6 +228,7 @@ impl Overview {
             dpi,
             icons: Vec::new(),
             icons_stale: true,
+            fails: 0,
             scroll: 0.0,
             height: 0.0,
         })
@@ -289,13 +292,19 @@ impl Overview {
                 painted.and(ended)
             });
         if drawn.is_err() {
-            // The render target was lost: a new one, and the icons made again on it (the next paint draws)
+            // The render target was lost: a new one, and the icons made again on it; drawn again at once at most 3 times in a
+            // row so a failure that stays doesn't keep the processor busy
+            self.fails += 1;
             if self.gfx.renew(self.dpi).is_ok() {
                 self.icons_stale = true;
-                unsafe {
-                    let _ = InvalidateRect(Some(self.hwnd), None, false);
+                if self.fails <= 3 {
+                    unsafe {
+                        let _ = InvalidateRect(Some(self.hwnd), None, false);
+                    }
                 }
             }
+        } else {
+            self.fails = 0;
         }
         unsafe {
             let _ = EndPaint(self.hwnd, &ps);
