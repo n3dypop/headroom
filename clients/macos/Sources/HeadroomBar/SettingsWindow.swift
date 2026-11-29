@@ -201,6 +201,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     /** The values may have changed: the Overview is laid out again when it is shown */
     func valuesChanged() {
         if page == .overview && canBeSeen { overview?.reload() }
+        readWeekly()
     }
 
     /** The prefs changed (here or elsewhere): the window's light or dark, and the icons chosen */
@@ -259,6 +260,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             if focus && to == .connection { window?.makeFirstResponder(url) }
         }
         setTicker()
+        readWeekly()
     }
 
     /** The next page or the one before (Control-Tab, Command-] and Command-[); the keyboard stays in the list when it is there */
@@ -280,6 +282,10 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         s.verticalLineScroll = 40
         s.verticalPageScroll = 40
         let o = OverviewView(app: app)
+        Weekly.onRead = { [weak self] in
+            guard let self, self.page == .overview, self.canBeSeen else { return }
+            self.overview?.reload()
+        }
         o.icon = { [weak self] p in
             guard let self else { return nil }
             return self.icons.icon(p, prefs: self.app.with { $0.settings.prefs })
@@ -300,15 +306,25 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     /** Every 30 seconds while the Overview is shown and can be seen; nothing otherwise */
     private func setTicker() {
         let wanted = page == .overview && canBeSeen
+        // A read of the Overview's series and events stops before its next request while it isn't
+        Weekly.setSeen(wanted)
         if wanted == (ticker != nil) { return }
         ticker?.invalidate()
         ticker = nil
         if wanted {
-            let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in self?.overview?.reload() }
+            let t = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+                self?.overview?.reload()
+                self?.readWeekly()
+            }
             t.tolerance = 3
             RunLoop.main.add(t, forMode: .common)
             ticker = t
         }
+    }
+
+    /** The Overview's weekly series and events, read when due while it is shown and can be seen */
+    private func readWeekly() {
+        if page == .overview && canBeSeen { Weekly.want(app) }
     }
 
     // MARK: The list of pages
@@ -787,6 +803,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         let was = ticker != nil
         setTicker()
         if page == .overview && !was && ticker != nil { overview?.reload() }
+        readWeekly()
     }
 
     func windowDidChangeOcclusionState(_ notification: Notification) {
@@ -811,6 +828,8 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         token.stringValue = ""
         ticker?.invalidate()
         ticker = nil
+        // A read of the Overview's series and events under way stops before its next request
+        Weekly.close()
         if let w = screensWatch { NotificationCenter.default.removeObserver(w) }
         screensWatch = nil
         DispatchQueue.main.async { [weak self] in

@@ -153,6 +153,70 @@ function detailModel(view, now) {
   });
 }
 
+// ---- The details' weekly chart and history (the widget's detailChart and the history in detailHtml) ----
+
+/** The chart's size and the inset of its lines, as the details screen draws it (the client draws at its own size) */
+const CHART_W = 340;
+const CHART_H = 140;
+const INSET = 3;
+
+/**
+ * What the weekly chart draws for the shown providers (null without a weekly limit), in pixels of a width × height plot: the day lines,
+ * the 0, 50 and 100% lines, each provider's resets, even pace, usage lines (lower ones in front: drawn last) and forecast, the weekday
+ * labels, and the legend (null: "No weekly data yet")
+ */
+function chartModel(view, trends, providers, now, width = CHART_W, height = CHART_H) {
+  const range = lib.weekRange(now);
+  const series = providers.map((provider) => {
+    const window = view?.[provider]?.windows?.seven_day ?? null;
+    const t = trends?.[provider];
+    const points = window && t && t.windowId === window.id ? t.points.filter((p) => p.at >= range.start && p.at < range.end) : null;
+    return { provider, window, points };
+  }).filter((x) => x.window);
+  if (series.length === 0) return null;
+  const marks = lib.trendMarks(series, range, now, width, height);
+  const has = (x) => Boolean(x.points && x.points.length > 0);
+  const color = (p) => lib.BRAND_COLORS[p];
+  return {
+    days: range.days.slice(1, -1).map((t) => lib.trendX(t, range, width)),
+    grid: [0, 50, 100].map((level) => lib.trendY(level, height, INSET)),
+    resets: marks.resets.map((r) => ({ x: r.x, color: r.hex })),
+    guides: marks.guides.map((g) => ({ from: g.from, to: g.to, color: g.hex })),
+    lines: lib.trendDrawOrder(series.filter(has)).map((x) => ({
+      provider: x.provider, color: color(x.provider), lines: lib.sparkLines(x.points, now, width, height, INSET, lib.TREND_HOURS, range),
+    })),
+    forecasts: marks.forecasts.map((m) => ({ from: m.from, to: m.to, color: m.hex, runs_out: Boolean(m.runsOut) })),
+    labels: lib.WEEKDAYS.map((text, i) => ({
+      x: (lib.trendX(range.days[i], range, width) + lib.trendX(range.days[i + 1], range, width)) / 2, text, today: i === now.getDay(),
+    })),
+    scale: [{ y: lib.trendY(100, height, INSET) + 10, text: "100%" }, { y: lib.trendY(0, height, INSET) - 3, text: "0%" }],
+    legend: series.some(has) ? series.map((x) => ({ provider: x.provider, name: lib.PROVIDER_NAMES[x.provider], color: color(x.provider) })) : null,
+  };
+}
+
+/** Time of day on the 24-hour clock with a two-digit hour (the widget's timeOfDay) */
+const timeOfDay = (date) => new Intl.DateTimeFormat("en-US", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+
+/** The history: the last 30 events (one provider's and those of none, when one is given), newest first, by day (null: not read) */
+function historyModel(events, provider, now) {
+  if (events === null) return null;
+  const shown = events.filter((e) => !provider || e.provider === provider || e.provider === null).slice(-30).reverse();
+  const days = [];
+  for (const e of shown) {
+    const at = Date.parse(e.created_at ?? "");
+    const date = Number.isFinite(at) ? new Date(at) : null;
+    const day = date ? lib.dayLabel(date, now) : "";
+    if (days.length === 0 || days[days.length - 1].day !== day) days.push({ day, rows: [] });
+    days[days.length - 1].rows.push({
+      time: date ? timeOfDay(date) : "",
+      provider: e.provider,
+      limit: e.window_id ? lib.limitName({ id: e.window_id, scope: e.scope, label: e.label }) : null,
+      what: lib.eventPhrase(e),
+    });
+  }
+  return days;
+}
+
 // ---- The views ----
 
 const NOW = new Date("2026-11-16T13:05:00.000Z");
@@ -378,6 +442,135 @@ function datesIn(zone) {
 }
 bad.push({ name: "null", body: null });
 
+// ---- Weekly series and events, as the server sends them ----
+
+/** The demo's weekly series (the widget's demoResult draws the same sawtooth), in the server's shape */
+function demoSeries(view, p, now, name) {
+  const w = view?.[p]?.windows?.seven_day;
+  if (!w || name === "nochart" || name === "error" || name === "offline") return null;
+  const iso = (m) => new Date(now.getTime() + m * 60000).toISOString();
+  const resetAgo = 7 * 1440 - (Date.parse(w.resets_at) - now.getTime()) / 60000;
+  const list = [];
+  for (let m = -lib.TREND_HOURS * 60; m <= 0; m += 120) {
+    const sinceReset = m + resetAgo;
+    const used = sinceReset >= 0
+      ? Math.max(0, w.used_percent * (sinceReset / Math.max(1, resetAgo)))
+      : Math.min(95, 70 * ((sinceReset + 7 * 1440) / (7 * 1440)));
+    list.push({ at: iso(m), used_percent: Math.round(used * 10) / 10, break: sinceReset >= 0 && sinceReset < 120 ? "reset" : null });
+  }
+  return { provider: p, boundary: "#0", windows: { seven_day: list } };
+}
+
+/** The series each shown provider's chart takes (sanitized as the widget does, for the provider's weekly limit) */
+function trendsOf(series, now) {
+  const out = {};
+  for (const [p, b] of Object.entries(series)) {
+    const points = b && lib.sanitizeHistory(JSON.parse(JSON.stringify(b)), p, "seven_day", now, lib.TREND_HOURS);
+    if (points) out[p] = { windowId: "seven_day", points };
+  }
+  return out;
+}
+
+const charts = [];
+for (const { name } of lib.DEMO_SCENARIOS) {
+  for (const m of [0, 2 * 1440 + 7 * 60]) {
+    const now = new Date(NOW.getTime() + m * 60000);
+    const demo = lib.demoResult(name, now);
+    const series = Object.fromEntries(lib.PROVIDER_ORDER.map((p) => [p, demoSeries(demo.view, p, now, name)]).filter(([, b]) => b));
+    // The sawtooth here is the widget's own
+    const mine = trendsOf(series, now);
+    if (JSON.stringify(mine) !== JSON.stringify(demo.trends)) throw new Error(`the demo series of "${name}" differs from the widget's`);
+    charts.push({ name: `demo ${name}`, now: now.toISOString(), body: serverShape(demo.view), series,
+      chart: chartModel(demo.view, mine, lib.defaultProviders(demo.view), now) });
+  }
+}
+{
+  // Points out of the week, a gap (joined), a reset (not joined), one point alone, more than 240 points (thinned)
+  const view = lib.sanitizeView(body({
+    claude: provider([win("five_hour", 30), win("seven_day", 40, { rate: 0.5, pace: 0.5 })]),
+    codex: provider([win("seven_day", 90, { rate: 2, pace: 2, resets: 2 * 1440 })]),
+  }));
+  const claude = [];
+  for (let m = -9 * 1440; m <= 0; m += 15) {
+    if (m > -3 * 1440 && m < -2 * 1440) continue;
+    claude.push({ at: at(m), used_percent: Math.max(0, Math.min(100, 40 + m / 200)), break: m === -2 * 1440 ? "gap" : m === -1440 ? "reset" : null });
+  }
+  const codexOne = [{ at: at(-30), used_percent: 88.25, break: null }];
+  for (const m of [0, 3 * 1440 + 11 * 60]) {
+    const now = new Date(NOW.getTime() + m * 60000);
+    const series = {
+      claude: { provider: "claude", boundary: "#0", windows: { seven_day: claude } },
+      codex: { provider: "codex", boundary: "#0", windows: { seven_day: codexOne } },
+    };
+    charts.push({ name: "gaps, a reset, a lone point and thinning", now: now.toISOString(), body: serverShape(view), series,
+      chart: chartModel(view, trendsOf(series, now), lib.defaultProviders(view), now) });
+  }
+  charts.push({ name: "no weekly data yet", now: NOW.toISOString(), body: serverShape(view), series: {},
+    chart: chartModel(view, {}, lib.defaultProviders(view), NOW) });
+}
+
+// Series the widget takes or refuses (null) for a provider's weekly limit
+const histories = [];
+{
+  const ok = (list, o = {}) => ({ provider: "claude", boundary: "#0", windows: { seven_day: list }, ...o });
+  const p = (m, used, brk = null) => ({ at: at(m), used_percent: used, break: brk });
+  const add = (name, b) => histories.push({ name, body: b, points: lib.sanitizeHistory(JSON.parse(JSON.stringify(b)), "claude", "seven_day", NOW, lib.TREND_HOURS) });
+  add("sorted, out of range and in the future", ok([p(-60, 20), p(-120, 10), p(-171 * 60, 5), p(0.5, 21), p(2, 22)]));
+  add("another limit only", { provider: "claude", boundary: "#0", windows: { five_hour: [p(-1, 1)] } });
+  add("another provider", ok([p(-1, 1)], { provider: "codex" }));
+  add("a used percent over 100", ok([p(-1, 100.5)]));
+  add("a bad break", ok([p(-1, 1, "jump")]));
+  add("no break key", ok([{ at: at(-1), used_percent: 1 }]));
+  add("a bad time", ok([{ at: "soon", used_percent: 1, break: null }]));
+  add("not a list", ok("x"));
+  add("no windows", { provider: "claude" });
+  add("thinned with a break dropped", ok(Array.from({ length: 600 }, (_, i) => p(-600 * 15 + i * 15, i / 6, i === 301 ? "reset" : null))));
+}
+
+// Events, and the history the details show from them
+const events = [];
+{
+  const e = (seq, kind, minutes, o = {}) => ({ seq, created_at: at(-minutes), kind, provider: "claude", window_id: "five_hour", label: "five_hour",
+    scope: null, cycle: "c1", threshold: null, used_percent: null, eta_minutes: null, resets_at: null, blocked: null, error_code: null,
+    confirmed: null, last_received_at: null, boundary: "#0", ...o });
+  const list = [
+    e(1, "threshold", 9 * 1440, { threshold: 80, window_id: "seven_day", label: "seven_day" }),
+    e(2, "collection_stopped", 3 * 1440 + 30, { provider: null, window_id: null }),
+    e(3, "collection_resumed", 3 * 1440, { provider: null, window_id: null }),
+    e(4, "provider_error", 2 * 1440, { provider: "codex", window_id: null, error_code: "login_required" }),
+    e(5, "soon", 1440 + 120, { threshold: 30 }),
+    e(6, "limit", 1440 + 90),
+    e(7, "reset", 1440, { confirmed: true }),
+    e(8, "reset", 600, { provider: "codex", confirmed: false }),
+    e(9, "anomalous", 300, { provider: "gemini", window_id: "seven_day_argon", scope: "Argon", label: "seven_day_argon" }),
+    e(10, "limit", 60, { provider: "gemini", window_id: null }),
+    e(11, "threshold", 5, { threshold: 95, provider: "codex", window_id: "window_120m", label: "window_120m" }),
+    { seq: 12, kind: "boom", created_at: at(-1) },
+    { seq: 0, kind: "limit", created_at: at(-1) },
+    e(13, "soon", 2, { threshold: null, created_at: "later" }),
+  ];
+  const many = Array.from({ length: 40 }, (_, i) => e(100 + i, "threshold", 40 - i, { threshold: 50 + (i % 5) * 10 }));
+  const add = (name, b, provider = null) => {
+    const sane = lib.sanitizeEvents(JSON.parse(JSON.stringify(b)));
+    events.push({ name, body: b, provider, events: sane, history: historyModel(sane ? sane.events : null, provider, NOW) });
+  };
+  add("every kind, by day", { last_seq: 13, oldest_seq: 1, events: list });
+  add("one provider's", { last_seq: 13, oldest_seq: 1, events: list }, "codex");
+  add("more than 30", { last_seq: 139, oldest_seq: 100, events: [...many].reverse() });
+  add("none", { last_seq: 0, oldest_seq: null, events: [] });
+  add("a bad last seq", { last_seq: -1, events: [] });
+  add("not a list", { last_seq: 1, events: {} });
+}
+
+/** The week's days at times around a change of clocks (a day of 23 or 25 hours) */
+function weeksIn(zone) {
+  process.env.TZ = zone;
+  const weeks = ["2026-03-08T12:00:00Z", "2026-11-01T12:00:00Z", "2026-11-14T23:59:59Z", "2026-11-15T05:00:00Z"]
+    .map((t) => ({ now: t, days: lib.weekRange(new Date(t)).days }));
+  process.env.TZ = TIME_ZONE;
+  return { zone, weeks };
+}
+
 const out = {
   note: "Generated by scripts/make-parity.mjs from packages/scriptable/Headroom.js. Do not edit.",
   time_zone: TIME_ZONE,
@@ -401,6 +594,12 @@ const out = {
     return { name, text, shown: [{ now: NOW.toISOString(), cells, tray: trayModel(cells), details: detailModel(view, NOW) }] };
   })),
   dates: [datesIn("America/New_York"), datesIn(TIME_ZONE)],
+  // The details' weekly chart (at the size below), the series and events as taken, and the weeks' days
+  chart_size: { width: CHART_W, height: CHART_H },
+  charts,
+  histories,
+  events,
+  weeks: [weeksIn("America/New_York"), weeksIn(TIME_ZONE)],
   // The widget accepts the client-only ones (no bound on the number of limits; numbers and strings JSON.parse takes)
   refused: bad.map(({ name, body: raw, clientOnly }) => {
     if (!clientOnly && lib.sanitizeView(JSON.parse(JSON.stringify(raw))) !== null) throw new Error(`the widget accepts "${name}"`);

@@ -19,6 +19,8 @@ mod settings;
 mod startup;
 mod theme;
 mod tray;
+mod week;
+mod weekly;
 
 mod icons {
     include!(concat!(env!("OUT_DIR"), "/icons.rs"));
@@ -100,6 +102,8 @@ impl Inner {
     /** New settings: what was read before is dropped and a read started before is not taken (its timing still counts) */
     fn start_over(&mut self) {
         self.generation += 1;
+        // The Overview's weekly series and events too (the state's lock is taken after this one, never the other way)
+        weekly::forget(self.generation);
         self.view = None;
         self.error = None;
         self.fetched_at = None;
@@ -171,6 +175,12 @@ pub fn snapshot() -> Snapshot {
         },
         fetched_at: i.fetched_at,
     }
+}
+
+/** In live mode: the settings' generation, the server and the settings (to take the token from, off the window's thread) */
+pub fn live_job() -> Option<(u64, String, Settings)> {
+    let i = inner();
+    (mode_of(&i) == Mode::Live).then(|| (i.generation, i.settings.url.clone(), i.settings.clone()))
 }
 
 /** The line under the card: where the values come from and how old they are; and whether it warns */

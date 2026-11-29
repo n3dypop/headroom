@@ -1,11 +1,12 @@
-// Reading the view: GET only, https only, the token in the Authorization header only, no redirects followed. The answer is taken
-// as it arrives: anything but 200 is stopped at its headers, and a body past 2 MB is stopped there.
+// Reading the server (the view, and for the Overview the events and the weekly series): GET only, https only, the token in the
+// Authorization header only, no redirects followed. The answer is taken as it arrives: anything but 200 is stopped at its headers,
+// and a body past 2 MB is stopped there.
 
 import Foundation
 import HeadroomKit
 
 private let USER_AGENT = "headroom-desktop/0.1.0"
-/** A view is a few kilobytes; anything far larger is not one */
+/** A view is a few kilobytes, and the events and a weekly series a few hundred at most; anything far larger is not one */
 private let MAX_BODY_BYTES = 2 * 1024 * 1024
 
 /** One read: collects the body up to the bound, refuses redirects, and tells the waiting thread when it is over */
@@ -70,8 +71,24 @@ private final class Reading: NSObject, URLSessionDataDelegate {
 
 /** Reads the view (on the reading thread; it waits for the answer) */
 func readView(base: String, token: String, tz: String) -> Result<JSON, ReadError> {
+    readObject(base: base, viewURL(base, tz), token: token)
+}
+
+/** Reads the events (off the main thread; it waits for the answer) */
+func readEvents(base: String, token: String) -> Result<JSON, ReadError> {
+    readObject(base: base, eventsURL(base), token: token)
+}
+
+/** Reads a provider's weekly series (off the main thread; it waits for the answer) */
+func readHistory(base: String, token: String, provider: String) -> Result<JSON, ReadError> {
+    readObject(base: base, historyURL(base, provider), token: token)
+}
+
+/** One GET of a JSON object from the server at `base` */
+private func readObject(base: String, _ address: String, token: String) -> Result<JSON, ReadError> {
     // Only to an https origin, checked again right before sending the token
-    guard normalizeBaseURL(base) == base, let url = URL(string: viewURL(base, tz)), url.scheme == "https" else { return .failure(.notSetUp) }
+    guard normalizeBaseURL(base) == base, address.hasPrefix(base + "/"), let url = URL(string: address), url.scheme == "https"
+    else { return .failure(.notSetUp) }
     var request = URLRequest(url: url)
     request.httpMethod = "GET"
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

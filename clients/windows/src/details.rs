@@ -1,14 +1,17 @@
 //! The Overview in Headroom's window: each provider with every limit and its facts, as the widget's details screen shows them
 //! (model::detail_model). A child window drawn with Direct2D (by the CPU), scrolled with the wheel, the keys and its scroll bar;
 //! drawn again when the values change and, while shown, every 30 seconds (the ages and times move on). What it draws with is made
-//! when it is first shown and goes with the window.
+//! when it is first shown and goes with the window. Under the providers, the week's chart and the history, as the widget's details
+//! screen has them (week::chart_model, week::history_model), from what weekly.rs reads while the Overview is shown.
 
 use crate::gfx::{color, pt, rect, Gfx};
-use crate::model::{self, DetailLimit, DetailProvider, Pieces, Tile};
+use crate::model::{self, DetailLimit, DetailProvider, Pieces, Tile, View};
 use crate::prefs::Theme;
+use crate::week::{self, Chart, Event, HistoryDay, Point};
 use std::cell::RefCell;
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -91,6 +94,10 @@ const CARD_PAD: f32 = 16.0;
 const GAP: f32 = 12.0;
 const TILE_GAP: f32 = 6.0;
 const ICON: f32 = 18.0;
+/** The chart's plot height, a history row's icon, and the plot's faint lines */
+const CHART_H: f32 = 160.0;
+const HISTORY_ICON: f32 = 14.0;
+const GRID: &str = "#8e8e93";
 /** One wheel notch scrolls this far */
 const WHEEL_STEP: f32 = 64.0;
 const T_AGES: usize = 1;
@@ -104,6 +111,10 @@ struct Formats {
     small: IDWriteTextFormat,
     caption: IDWriteTextFormat,
     value: IDWriteTextFormat,
+    /** The chart's weekday labels (today's bold) and its scale */
+    label: IDWriteTextFormat,
+    label_today: IDWriteTextFormat,
+    tiny: IDWriteTextFormat,
 }
 
 struct Icon {
@@ -146,6 +157,9 @@ fn formats(g: &Gfx) -> Result<Formats> {
         small: wrap(g.format(UI, 12.0, DWRITE_FONT_WEIGHT_NORMAL)?)?,
         caption: g.format(UI, 11.5, DWRITE_FONT_WEIGHT_NORMAL)?,
         value: wrap(g.format(UI, 13.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)?)?,
+        label: g.format(UI, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+        label_today: g.format(UI, 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+        tiny: g.format(UI, 9.0, DWRITE_FONT_WEIGHT_NORMAL)?,
     })
 }
 
@@ -416,8 +430,402 @@ impl Overview {
             self.section(d, PAD, y, cw, true)?;
             y += h + GAP;
         }
+        // The week's chart and the history: the sample's series in the sample (no history); in live mode what was read while shown
+        if let Some(view) = view.as_ref() {
+            let cw = w - 2.0 * PAD;
+            match snap.mode {
+                crate::Mode::Demo => {
+                    let series = crate::demo::series(view, now as f64);
+                    y = self.week(view, &series, None, y, cw, now as f64, &tz)?;
+                }
+                crate::Mode::Live => {
+                    crate::weekly::want(self.hwnd, view);
+                    y = crate::weekly::with(view, |series, events| {
+                        self.week(view, series, events, y, cw, now as f64, &tz)
+                    })?;
+                }
+                crate::Mode::Setup => {}
+            }
+        }
         self.height = y + self.scroll + 16.0;
         Ok(())
+    }
+
+    /** The week's chart card and the history card under the providers (each only when it has something to show). Where they end */
+    #[allow(clippy::too_many_arguments)]
+    fn week(
+        &self,
+        view: &View,
+        series: &[(&'static str, Vec<Point>)],
+        events: Option<&[Event]>,
+        mut y: f32,
+        w: f32,
+        now: f64,
+        tz: &jiff::tz::TimeZone,
+    ) -> Result<f32> {
+        let g = &self.gfx;
+        let c = colors();
+        let iw = w - 2.0 * CARD_PAD;
+        if let Some(chart) = week::chart_model(view, series, now, tz, iw as f64, CHART_H as f64) {
+            let h = self.chart(&chart, PAD, y, w, false)?;
+            let card = g.rounded(rect(PAD, y, PAD + w, y + h), 12.0)?;
+            unsafe { g.rt.FillGeometry(&card, &g.brush(c.card, 1.0)?, None) };
+            self.chart(&chart, PAD, y, w, true)?;
+            y += h + GAP;
+        }
+        if let Some(events) = events {
+            let days = week::history_model(events, None, now, tz);
+            let h = self.history(&days, PAD, y, w, false)?;
+            let card = g.rounded(rect(PAD, y, PAD + w, y + h), 12.0)?;
+            unsafe { g.rt.FillGeometry(&card, &g.brush(c.card, 1.0)?, None) };
+            self.history(&days, PAD, y, w, true)?;
+            y += h + GAP;
+        }
+        Ok(y)
+    }
+
+    /** A line style: plain, dashed (lengths in DIPs) or with round joins and ends */
+    fn stroke(&self, dash: &[f32], width: f32, round: bool) -> Result<ID2D1StrokeStyle> {
+        let cap = if round {
+            D2D1_CAP_STYLE_ROUND
+        } else {
+            D2D1_CAP_STYLE_FLAT
+        };
+        let props = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: cap,
+            endCap: cap,
+            dashCap: D2D1_CAP_STYLE_FLAT,
+            lineJoin: if round {
+                D2D1_LINE_JOIN_ROUND
+            } else {
+                D2D1_LINE_JOIN_MITER
+            },
+            miterLimit: 10.0,
+            dashStyle: if dash.is_empty() {
+                D2D1_DASH_STYLE_SOLID
+            } else {
+                D2D1_DASH_STYLE_CUSTOM
+            },
+            dashOffset: 0.0,
+        };
+        // Direct2D counts dashes in line widths
+        let dashes: Vec<f32> = dash.iter().map(|d| d / width).collect();
+        unsafe {
+            self.gfx
+                .d2d
+                .CreateStrokeStyle(&props, (!dashes.is_empty()).then_some(dashes.as_slice()))
+        }
+    }
+
+    /** A polyline, its points from (ox, oy) */
+    fn polyline(&self, points: &[[f64; 2]], ox: f32, oy: f32) -> Result<ID2D1PathGeometry> {
+        unsafe {
+            let path = self.gfx.d2d.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            let p = |q: &[f64; 2]| pt(ox + q[0] as f32, oy + q[1] as f32);
+            sink.BeginFigure(p(&points[0]), D2D1_FIGURE_BEGIN_HOLLOW);
+            let rest: Vec<_> = points[1..].iter().map(p).collect();
+            sink.AddLines(&rest);
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            Ok(path)
+        }
+    }
+
+    /** The week's chart: the heading with the providers on its right, the plot, the weekday labels and what the lines are. Its height */
+    fn chart(&self, ch: &Chart, x: f32, top: f32, w: f32, draw: bool) -> Result<f32> {
+        let c = colors();
+        let g = &self.gfx;
+        let f = &self.fmt;
+        let (ix, iw) = (x + CARD_PAD, w - 2.0 * CARD_PAD);
+        let mut y = top + CARD_PAD;
+        if draw {
+            text(
+                g,
+                true,
+                "Weekly usage",
+                &f.name,
+                ix,
+                y,
+                iw / 2.0,
+                c.ink,
+                1.0,
+            )?;
+            // The providers on the right: a dot in each one's colour and its name, or that there is no series yet
+            let mut rx = ix + iw;
+            match &ch.legend {
+                Some(list) => {
+                    for l in list.iter().rev() {
+                        let (nl, nw, _) = layout(g, l.name, &f.small, iw / 2.0)?;
+                        rx -= nw;
+                        unsafe {
+                            g.rt.DrawTextLayout(
+                                pt(rx, y + 2.0),
+                                &nl,
+                                &g.brush(c.sub, 1.0)?,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            );
+                            g.rt.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: pt(rx - 8.0, y + 10.0),
+                                    radiusX: 4.0,
+                                    radiusY: 4.0,
+                                },
+                                &g.brush(l.color, 1.0)?,
+                            );
+                        }
+                        rx -= 22.0;
+                    }
+                }
+                None => {
+                    let (nl, nw, _) = layout(g, "No weekly data yet", &f.small, iw / 2.0)?;
+                    unsafe {
+                        g.rt.DrawTextLayout(
+                            pt(ix + iw - nw, y + 2.0),
+                            &nl,
+                            &g.brush(c.sub, 1.0)?,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        )
+                    };
+                }
+            }
+        }
+        y += 30.0;
+        if draw {
+            self.plot(ch, ix, y, iw)?;
+        }
+        y += CHART_H + 20.0;
+        // What the lines are
+        if draw {
+            let samples: [(&str, &[f32], f32, f32); 4] = [
+                ("Used", &[], 2.5, 1.0),
+                ("Forecast", &[2.0, 2.5], 1.5, 0.9),
+                ("Even pace", &[], 1.0, 0.45),
+                ("Reset", &[3.0, 3.0], 1.0, 0.8),
+            ];
+            let mut lx = ix;
+            for (name, dash, width, alpha) in samples {
+                let style = self.stroke(dash, width, dash.is_empty() && width > 2.0)?;
+                unsafe {
+                    g.rt.DrawLine(
+                        pt(lx, y + 8.0),
+                        pt(lx + 18.0, y + 8.0),
+                        &g.brush(c.sub, alpha)?,
+                        width,
+                        &style,
+                    );
+                }
+                let (nl, nw, _) = layout(g, name, &f.small, iw)?;
+                unsafe {
+                    g.rt.DrawTextLayout(
+                        pt(lx + 24.0, y),
+                        &nl,
+                        &g.brush(c.sub, 1.0)?,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    )
+                };
+                lx += 24.0 + nw + 16.0;
+            }
+        }
+        y += 18.0;
+        Ok(y - top + CARD_PAD - 4.0)
+    }
+
+    /** The plot of the chart at (ox, oy), `w` wide and CHART_H high, with the weekday labels under it */
+    fn plot(&self, ch: &Chart, ox: f32, oy: f32, w: f32) -> Result<()> {
+        let c = colors();
+        let g = &self.gfx;
+        let f = &self.fmt;
+        let at = |p: [f64; 2]| pt(ox + p[0] as f32, oy + p[1] as f32);
+        unsafe {
+            let plot = g.rounded(rect(ox, oy, ox + w, oy + CHART_H), 8.0)?;
+            g.rt.FillGeometry(&plot, &g.brush(c.track, 0.5)?, None);
+            let line = g.brush(GRID, 0.22)?;
+            for x in &ch.days {
+                g.rt.DrawLine(at([*x, 0.0]), at([*x, CHART_H as f64]), &line, 0.5, None);
+            }
+            for y in &ch.grid {
+                g.rt.DrawLine(at([0.0, *y]), at([w as f64, *y]), &line, 0.5, None);
+            }
+            let reset = self.stroke(&[3.0, 3.0], 1.0, false)?;
+            for r in &ch.resets {
+                g.rt.DrawLine(
+                    at([r.x, 0.0]),
+                    at([r.x, CHART_H as f64]),
+                    &g.brush(r.color, 0.8)?,
+                    1.0,
+                    &reset,
+                );
+            }
+            for s in &ch.guides {
+                g.rt.DrawLine(at(s.from), at(s.to), &g.brush(s.color, 0.45)?, 1.0, None);
+            }
+            let round = self.stroke(&[], 2.5, true)?;
+            for l in &ch.lines {
+                let brush = g.brush(l.color, 1.0)?;
+                for pts in &l.lines {
+                    if pts.len() == 1 {
+                        g.rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: at(pts[0]),
+                                radiusX: 2.5,
+                                radiusY: 2.5,
+                            },
+                            &brush,
+                        );
+                    } else {
+                        g.rt.DrawGeometry(&self.polyline(pts, ox, oy)?, &brush, 2.5, &round);
+                    }
+                }
+            }
+            let dotted = self.stroke(&[2.0, 2.5], 1.5, false)?;
+            for fc in &ch.forecasts {
+                let brush = g.brush(fc.color, 0.9)?;
+                g.rt.DrawLine(at(fc.from), at(fc.to), &brush, 1.5, &dotted);
+                if fc.runs_out {
+                    g.rt.DrawEllipse(
+                        &D2D1_ELLIPSE {
+                            point: at(fc.to),
+                            radiusX: 3.0,
+                            radiusY: 3.0,
+                        },
+                        &g.brush(fc.color, 1.0)?,
+                        1.5,
+                        None,
+                    );
+                }
+            }
+        }
+        // The scale on the left, and the weekday labels under the plot (today's bold)
+        for s in &ch.scale {
+            text(
+                g,
+                true,
+                s.text,
+                &f.tiny,
+                ox + 4.0,
+                oy + s.y as f32 - 9.0,
+                40.0,
+                c.sub,
+                1.0,
+            )?;
+        }
+        for l in &ch.labels {
+            let fmt = if l.today { &f.label_today } else { &f.label };
+            let (tl, tw, _) = layout(g, l.text, fmt, 60.0)?;
+            unsafe {
+                g.rt.DrawTextLayout(
+                    pt(ox + l.x as f32 - tw / 2.0, oy + CHART_H + 3.0),
+                    &tl,
+                    &g.brush(if l.today { c.ink } else { c.sub }, 1.0)?,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                )
+            };
+        }
+        Ok(())
+    }
+
+    /** The history: by day, each row its time, the provider's icon, the limit and what happened. Its height */
+    fn history(&self, days: &[HistoryDay], x: f32, top: f32, w: f32, draw: bool) -> Result<f32> {
+        let c = colors();
+        let g = &self.gfx;
+        let f = &self.fmt;
+        let (ix, iw) = (x + CARD_PAD, w - 2.0 * CARD_PAD);
+        let mut y = top + CARD_PAD;
+        if draw {
+            text(g, true, "History", &f.name, ix, y, iw, c.ink, 1.0)?;
+        }
+        y += 28.0;
+        if days.is_empty() {
+            y += text(
+                g,
+                draw,
+                "Nothing in the last 8 days",
+                &f.body,
+                ix,
+                y,
+                iw,
+                c.sub,
+                1.0,
+            )?;
+        }
+        for (n, d) in days.iter().enumerate() {
+            if n > 0 {
+                y += 8.0;
+            }
+            y += text(
+                g,
+                draw,
+                &d.day.to_uppercase(),
+                &f.caption,
+                ix,
+                y,
+                iw,
+                c.sub,
+                1.0,
+            )? + 4.0;
+            for r in &d.rows {
+                let cy = y + 9.0;
+                if draw {
+                    text(g, true, &r.time, &f.small, ix, y + 1.0, 44.0, c.sub, 1.0)?;
+                    let icon_x = ix + 46.0;
+                    match r
+                        .provider
+                        .and_then(|p| self.icons.iter().find(|(q, _)| *q == p))
+                    {
+                        Some((_, icon)) => unsafe {
+                            let (bw, bh) =
+                                (icon.w * HISTORY_ICON / ICON, icon.h * HISTORY_ICON / ICON);
+                            let lx = icon_x + (HISTORY_ICON - bw) / 2.0;
+                            g.rt.DrawBitmap(
+                                &icon.bitmap,
+                                Some(&rect(lx, cy - bh / 2.0, lx + bw, cy + bh / 2.0)),
+                                1.0,
+                                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                                None,
+                            );
+                        },
+                        None => unsafe {
+                            let hex = r.provider.map(model::brand_color).unwrap_or(c.sub);
+                            g.rt.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: pt(icon_x + HISTORY_ICON / 2.0, cy),
+                                    radiusX: 4.0,
+                                    radiusY: 4.0,
+                                },
+                                &g.brush(hex, 1.0)?,
+                            );
+                        },
+                    }
+                    let mut tx = icon_x + HISTORY_ICON + 8.0;
+                    if let Some(limit) = &r.limit {
+                        let (ll, lw, _) = layout(g, limit, &f.caption, iw / 3.0)?;
+                        unsafe {
+                            g.rt.DrawTextLayout(
+                                pt(tx, y + 2.0),
+                                &ll,
+                                &g.brush(c.sub, 1.0)?,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            )
+                        };
+                        tx += lw + 6.0;
+                    }
+                    text(
+                        g,
+                        true,
+                        &r.what,
+                        &f.body,
+                        tx,
+                        y,
+                        (ix + iw - tx).max(1.0),
+                        c.ink,
+                        1.0,
+                    )?;
+                }
+                y += 22.0;
+            }
+        }
+        Ok(y - top + CARD_PAD - 6.0)
     }
 
     /** A provider's card: its header, then why it shows nothing or what went wrong, then each limit. Its height */
@@ -660,6 +1068,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 LRESULT(0)
             }
             WM_ERASEBKGND => LRESULT(1),
+            // The week's series and events were read: drawn
+            crate::weekly::WM_APP_WEEK => {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                LRESULT(0)
+            }
             WM_SIZE => {
                 with(|o| o.set_scroll_bar());
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -724,6 +1137,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_DESTROY => {
                 let _ = KillTimer(Some(hwnd), T_AGES);
+                crate::weekly::close();
                 OVERVIEW.with(|o| {
                     if let Ok(mut o) = o.try_borrow_mut() {
                         *o = None;
@@ -780,6 +1194,7 @@ pub fn set_theme(hwnd: HWND) {
 
 /** Shown or hidden: the 30-second redraw runs only while it is shown */
 pub fn shown(hwnd: HWND, on: bool) {
+    crate::weekly::shown(on);
     unsafe {
         if on {
             SetTimer(Some(hwnd), T_AGES, 30_000, None);
