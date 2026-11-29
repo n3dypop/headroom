@@ -7,8 +7,8 @@
 //!   window for the earliest (only while one is planned); each is shown once in its cycle, and only up to 10 minutes late
 //!
 //! What was told is kept in notify.json beside the settings file (the cursor and the server it is for, the cycles told, the
-//! reminders, the events shown; never a token), written when it changes (off the state's lock). New settings start a fresh state (a new token for the same
-//! server keeps the reminders shown).
+//! reminders, the events shown; never a token), written when it changes (off the state's lock). New settings start a fresh
+//! state (a new token for the same server keeps the reminders shown).
 
 use crate::model::View;
 use crate::notify::{
