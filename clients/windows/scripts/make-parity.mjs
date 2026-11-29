@@ -139,7 +139,7 @@ function detailModel(view, now) {
       message,
       missing_five_hour: lib.missingFiveHour(p),
       limits: detailOrder(p).map((wid) => {
-        const w = lib.atDisplayTime(p.windows[wid], now);
+        const w = lib.atDisplayTime(p.windows[wid], now, p);
         return {
           id: wid,
           label: lib.limitLabel(w),
@@ -254,6 +254,18 @@ const body = (providers) => ({ view_version: 1, data_version: 7, boundaries: nul
 const OFFSETS = [0, 2, 30, 4 * 60, 2 * 1440];
 const cases = [];
 for (const { name } of lib.DEMO_SCENARIOS) cases.push({ name: `demo ${name}`, body: serverShape(lib.demoResult(name, NOW).view), offsets: OFFSETS });
+
+// A used-up weekly limit holds the 5-hour one (shown used up, resetting with the weekly one) until the weekly one resets
+cases.push({
+  name: "a used-up weekly limit holds the 5h one",
+  body: body({
+    claude: provider([win("five_hour", 30, { recent: 2, rate: 3 }), win("seven_day", 100, { resets: 2 * 1440 })], { blocked: true }),
+    codex: provider([win("five_hour", 0, { resets: null }), win("seven_day", 100, { resets: 600 })], { blocked: true }),
+    gemini: provider([win("five_hour", 0, { resets: null }), win("seven_day", 100, { resets: 3 * 1440 }),
+      win("seven_day_argon", 100, { scope: "Argon", resets: 1440 })], { blocked: true }),
+  }),
+  offsets: [0, 30, 700],
+});
 
 cases.push({
   name: "small remainders, odd names and scopes",

@@ -6,6 +6,7 @@ Headroom reads the 5-hour and weekly usage limits of **Claude Code**, **Codex** 
 
 - **Home screen widgets** (small, medium and large, with a weekly chart on the large one) and **lock screen widgets** (three styles), made with [Scriptable](https://apps.apple.com/app/id1405459188).
 - **A details page** on tap: every limit with its reset time, pace, forecast and recent events.
+- **What you can really use:** while a weekly limit is used up, the 5-hour limit is shown used up too, resetting when the weekly one does, since it can't be used until then.
 - **Optional notifications** when a limit is about to run out, and at reset times.
 - **Several PCs at once.** Each PC reports what it sees; the server merges them, so the widget shows one view of your accounts.
 
