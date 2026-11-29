@@ -362,11 +362,12 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     }
 
     /** A section's page, right of the sidebar, in a scroll view of its own over the status line (it scrolls when the window is
-     * shorter than it) */
+     * shorter or narrower than it) */
     private func newPage(_ p: Page) -> FlippedView {
         let s = NSScrollView(frame: NSRect(x: SIDE, y: 0, width: WIDTH - SIDE, height: HEIGHT - FOOT))
         s.autoresizingMask = [.width, .height]
         s.hasVerticalScroller = true
+        s.hasHorizontalScroller = true
         s.autohidesScrollers = true
         s.borderType = .noBorder
         s.drawsBackground = false
