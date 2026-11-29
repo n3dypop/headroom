@@ -143,7 +143,7 @@ public struct BarPiece: Equatable {
 }
 
 /** A step of a piece's outline */
-public enum ShapeStep: Equatable {
+public enum ShapeStep: Equatable, Sendable {
     case move(Double, Double)
     case line(Double, Double)
     /** To the first point, the second the control point */

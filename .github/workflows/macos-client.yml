@@ -89,7 +89,7 @@ jobs:
           # Signed with its sandbox and only the read-only exception for the app's folder (no network, nothing else)
           codesign --verify --strict "$appex"
           ents="$RUNNER_TEMP/widget-entitlements.plist"
-          codesign -d --entitlements :- "$appex" > "$ents"
+          codesign -d --entitlements - --xml "$appex" > "$ents"
           cat "$ents"
           plutil -lint "$ents"
           test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$ents")" = true
@@ -97,7 +97,7 @@ jobs:
           if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.temporary-exception.files.home-relative-path.read-only:1' "$ents" 2>/dev/null; then exit 1; fi
           test "$(/usr/libexec/PlistBuddy -c Print "$ents" | grep -c '^    [a-z]')" = 2
           # The app itself has no entitlements (it isn't sandboxed)
-          if codesign -d --entitlements :- "$app" 2>/dev/null | grep -q 'com.apple.security'; then exit 1; fi
+          if codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q 'com.apple.security'; then exit 1; fi
           # What LaunchServices and PlugInKit make of it (said only: a runner may not register extensions)
           lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
           "$lsregister" -f "$app" || true
