@@ -33,7 +33,7 @@ jobs:
           L
           sed -i '' 's/^          //' "$RUNNER_TEMP/p.lldb"
           echo "=== as built"
-          lldb --batch -s "$RUNNER_TEMP/p.lldb" -- "$b" 2>&1 | grep -v -E '^\s*$' | tail -150
+          lldb --batch -s "$RUNNER_TEMP/p.lldb" -- "$b" 2>&1 | grep -v -E '^\s*$' | tail -700
           echo "=== with the keys an Xcode build adds"
           PB=/usr/libexec/PlistBuddy; P="$ex/Contents/Info.plist"
           for kv in "CFBundleDevelopmentRegion en" "DTPlatformName macosx" "DTSDKName macosx26.0" "NSAccentColorName AccentColor" "NSWidgetBackgroundColorName WidgetBackground"; do $PB -c "Add :${kv%% *} string ${kv#* }" "$P"; done
