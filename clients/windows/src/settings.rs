@@ -741,15 +741,20 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 }
                 LRESULT(0)
             }
-            // Screens connected or taken away: the list again
+            // Screens connected or taken away: the list again, and the window fitted to its screen again
             WM_DISPLAYCHANGE => {
                 LOADING.with(|l| l.set(true));
                 load_screens(hwnd, &crate::prefs().display);
                 LOADING.with(|l| l.set(false));
+                refit(hwnd);
                 LRESULT(0)
             }
-            // Windows' apps turned light or dark: the window follows when its theme is System
+            // Windows' apps turned light or dark: the window follows when its theme is System. The work area changed (the
+            // taskbar moved or grew): fitted again
             WM_SETTINGCHANGE => {
+                if wp.0 as u32 == SPI_SETWORKAREA.0 {
+                    refit(hwnd);
+                }
                 apply_theme(hwnd);
                 crate::details::restyled();
                 DefWindowProcW(hwnd, msg, wp, lp)
@@ -824,6 +829,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 );
                 lay_out(hwnd, ((wp.0 >> 16) & 0xffff) as u32);
                 LRESULT(0)
+            }
+            // Moved: fitted again to the screen it was left on
+            WM_EXITSIZEMOVE => {
+                refit(hwnd);
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             // Minimized, the Overview isn't seen: its 30-second redraw stops, and starts again when restored
             WM_SIZE => {
@@ -900,6 +910,76 @@ fn fitted(r: RECT, on: &RECT, dpi: u32) -> RECT {
             return r;
         }
         fit_in(r, info.rcWork, outer(WIDTH, MIN_HEIGHT, dpi))
+    }
+}
+
+/** The Overview beside the sidebar, down to the client area's bottom or the work area's, whichever is higher: on a screen lower
+ * than the window, it scrolls to its end within what can be seen */
+fn place_overview(dlg: HWND, dpi: u32) {
+    let Some(o) = overview() else { return };
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetClientRect(dlg, &mut r);
+        let mut top = POINT::default();
+        let _ = ClientToScreen(dlg, &mut top);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut h = r.bottom;
+        if GetMonitorInfoW(MonitorFromWindow(dlg, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            h = h
+                .min(info.rcWork.bottom - top.y)
+                .max(r.bottom.min(100 * dpi as i32 / 96));
+        }
+        let side = SIDE * dpi as i32 / 96;
+        let _ = SetWindowPos(
+            o,
+            None,
+            side,
+            0,
+            r.right - side,
+            h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/** Fitted again to the screen it is on, at its own size (after a move, or when the screens or the work area change): resized only
+ * when that changes its size, so a window the user moved stays where it is */
+fn refit(hwnd: HWND) {
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            return;
+        }
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        let mut now = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut now);
+        let (fw, fh) = outer(WIDTH, HEIGHT, dpi);
+        let r = fitted(
+            RECT {
+                left: now.left,
+                top: now.top,
+                right: now.left + fw,
+                bottom: now.top + fh,
+            },
+            &now,
+            dpi,
+        );
+        if r.right - r.left != now.right - now.left || r.bottom - r.top != now.bottom - now.top {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            lay_out(hwnd, dpi);
+        } else {
+            place_overview(hwnd, dpi);
+        }
     }
 }
 
@@ -1190,19 +1270,7 @@ fn lay_out(dlg: HWND, dpi: u32) {
                 place(item(dlg, c.id), x, y, cw, ch, font);
             }
         }
-        if let Some(o) = overview() {
-            let mut r = RECT::default();
-            let _ = GetClientRect(dlg, &mut r);
-            let _ = SetWindowPos(
-                o,
-                None,
-                s(SIDE),
-                0,
-                r.right - s(SIDE),
-                r.bottom,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-        }
+        place_overview(dlg, dpi);
         // The sidebar's list, under Headroom's name
         let nav = item(dlg, ID_NAV);
         let _ = SetWindowPos(
