@@ -103,7 +103,7 @@ impl Inner {
     fn start_over(&mut self) {
         self.generation += 1;
         // The Overview's weekly series and events too (the state's lock is taken after this one, never the other way)
-        weekly::forget();
+        weekly::forget(self.generation);
         self.view = None;
         self.error = None;
         self.fetched_at = None;

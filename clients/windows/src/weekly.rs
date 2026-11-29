@@ -36,6 +36,8 @@ struct State {
     waits: HashMap<String, Wait>,
     /** What was read, and the settings' generation it was read for (only the generation in use is kept) */
     got: Option<(u64, Read)>,
+    /** The settings' generation in use when they last changed: a read for an older one is never kept */
+    floor: u64,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -81,7 +83,7 @@ pub fn want(hwnd: HWND, view: &Arc<View>) {
                         wait.schedule.succeeded(now);
                         // Kept only for the settings still in use, and never over a read for newer settings
                         let newer = st.got.as_ref().is_some_and(|(g, _)| *g > generation);
-                        if current == Some(generation) && !newer {
+                        if current == Some(generation) && generation >= st.floor && !newer {
                             st.got = Some((generation, read));
                         }
                     }
@@ -135,31 +137,36 @@ pub fn with<R>(
     f: impl FnOnce(&[(&'static str, Vec<Point>)], Option<&[Event]>) -> R,
 ) -> R {
     let generation = crate::live_job().map(|(g, _, _)| g);
-    let s = STATE.lock().ok();
-    let got = s
-        .as_ref()
-        .and_then(|s| s.as_ref())
-        .and_then(|st| st.got.as_ref())
-        .filter(|(g, _)| Some(*g) == generation)
-        .map(|(_, r)| r);
-    let series: Vec<(&'static str, Vec<Point>)> = got
-        .map(|g| {
-            g.series
-                .iter()
-                .filter(|(p, b, _)| view.boundary(p) == Some(b.as_str()))
-                .map(|(p, _, pts)| (*p, pts.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    f(&series, got.and_then(|g| g.events.as_deref()))
+    // Copied out (a few kilobytes), so nothing is held while drawing
+    let (series, events) = {
+        let s = STATE.lock().ok();
+        let got = s
+            .as_ref()
+            .and_then(|s| s.as_ref())
+            .and_then(|st| st.got.as_ref())
+            .filter(|(g, _)| Some(*g) == generation)
+            .map(|(_, r)| r);
+        let series: Vec<(&'static str, Vec<Point>)> = got
+            .map(|g| {
+                g.series
+                    .iter()
+                    .filter(|(p, b, _)| view.boundary(p) == Some(b.as_str()))
+                    .map(|(p, _, pts)| (*p, pts.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (series, got.and_then(|g| g.events.clone()))
+    };
+    f(&series, events.as_deref())
 }
 
-/** The settings changed: what was read for them goes at once */
-pub fn forget() {
+/** The settings changed (to this generation): what was read for the earlier ones goes at once, and a read for them still under
+ * way is not kept when it ends */
+pub fn forget(generation: u64) {
     if let Ok(mut s) = STATE.lock() {
-        if let Some(st) = s.as_mut() {
-            st.got = None;
-        }
+        let st = s.get_or_insert_with(State::default);
+        st.got = None;
+        st.floor = st.floor.max(generation);
     }
 }
 
