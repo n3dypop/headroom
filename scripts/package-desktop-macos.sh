@@ -60,6 +60,17 @@ cat > "$app/Contents/Info.plist" <<EOF
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.headroom.desktop</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>headroom-desktop</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
 EOF

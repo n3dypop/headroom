@@ -433,4 +433,13 @@ extension WidgetTests {
         let small = homeRows(view, .small, now + 4 * 3_600_000, tz)
         XCTAssertEqual(small.first { $0.provider == "claude" }?.rows.first?.pct, "↻ 100%")
     }
+
+    /** A click on the widget opens the Overview: its link is the app's scheme, and only that link is taken */
+    func testTheWidgetsLinkOpensTheOverview() {
+        XCTAssertEqual(WidgetLink.overview.absoluteString, "headroom-desktop://overview")
+        XCTAssertTrue(WidgetLink.isOverview(WidgetLink.overview))
+        XCTAssertTrue(WidgetLink.isOverview(URL(string: "HEADROOM-DESKTOP://Overview")!))
+        XCTAssertFalse(WidgetLink.isOverview(URL(string: "headroom-desktop://settings")!))
+        XCTAssertFalse(WidgetLink.isOverview(URL(string: "https://overview")!))
+    }
 }

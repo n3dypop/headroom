@@ -73,6 +73,8 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = HeadroomBar
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$plist")" = true
           test -x "$app/Contents/MacOS/HeadroomBar"
+          # The scheme of the widget's link (WidgetLink.scheme), which opens the Overview
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$plist")" = headroom-desktop
           # The widget's extension: where macOS looks for it, what it says it is, the same version as the app
           appex="$app/Contents/PlugIns/HeadroomWidget.appex"
           wplist="$appex/Contents/Info.plist"

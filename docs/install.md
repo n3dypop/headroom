@@ -638,8 +638,9 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
      token, the server's address or the PCs' names). The widget runs in its own sandbox and may read only that file and the
      `icons/` folder beside it (not the app's settings), so the icons above appear in it too. While a large widget is placed, the
      app also reads the weekly series for its chart, at most every 5 minutes, as the Overview does.
-   - **Limits:** it shows the default providers (it takes no parameter), and a click opens the app. New values can take up to 15
-     minutes to appear, since macOS limits how often a widget is redrawn. When the app can't read the server, or hasn't read it
+   - **Limits:** it shows the default providers (it takes no parameter). A click opens Headroom's window at the Overview (starting
+     the app first if it isn't running). New values can take up to 15 minutes to appear, since macOS limits how often a widget is
+     redrawn. When the app can't read the server, or hasn't read it
      for 20 minutes (it isn't running), the widget says **Can't update** with the age of its values; before a server is set it says
      **Open Headroom to connect**; the sample is marked **Demo**.
 8. **Remove it:** in **Settings**, turn off starting at login and choose **Remove token** (or delete the `headroom-desktop` items in

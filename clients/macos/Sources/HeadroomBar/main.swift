@@ -22,6 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /** Clicks on them (from before the app has finished launching) */
     private let clicks = NotificationClicks()
 
+    /** A click on the widget that started the app, opened once it has its state */
+    private var widgetClicked = false
+
     /** The notification center's delegate first, so a click that started the app is handled */
     func applicationWillFinishLaunching(_ notification: Notification) {
         clicks.install()
@@ -92,8 +95,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [app] _ in
             app.nudge()
         }
+        // A click on the widget that started the app
+        if widgetClicked { openFromWidget() }
         // First run with nothing set: open the window at Connection
         if app.with({ $0.mode == .setup }) { open(.connection) }
+    }
+
+    /** A click on the widget (its link): the window at the Overview, or at Connection while nothing is set. One that starts the app
+     * comes before it has finished launching, and is opened then */
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard urls.contains(where: WidgetLink.isOverview) else { return }
+        if status == nil {
+            widgetClicked = true
+        } else {
+            openFromWidget()
+        }
+    }
+
+    private func openFromWidget() {
+        open(app.with({ $0.mode == .setup }) ? .connection : .overview)
     }
 
     /** Opens Headroom's window at a page: made now if it isn't open, let go again when it closes */
