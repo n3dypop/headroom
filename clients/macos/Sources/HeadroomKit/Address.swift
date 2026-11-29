@@ -1,4 +1,4 @@
-// The server's address and the view's URL. Only an https origin is accepted: the token is sent to no other place.
+// The server's address and the URLs read from it. Only an https origin is accepted: the token is sent to no other place.
 
 import Foundation
 
@@ -27,10 +27,10 @@ public func normalizeBaseURL(_ input: String) -> String? {
     return port.map { "https://\(h):\($0)" } ?? "https://\(h)"
 }
 
-/** The view's URL for this Mac's time zone */
-public func viewURL(_ base: String, _ tz: String) -> String {
+/** A query value, percent-encoded (only letters, digits and - _ . ~ as they are) */
+private func queryValue(_ s: String) -> String {
     var out = ""
-    for b in tz.utf8 {
+    for b in s.utf8 {
         switch b {
         case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"),
              UInt8(ascii: "-"), UInt8(ascii: "_"), UInt8(ascii: "."), UInt8(ascii: "~"):
@@ -39,5 +39,20 @@ public func viewURL(_ base: String, _ tz: String) -> String {
             out += String(format: "%%%02X", b)
         }
     }
-    return "\(base)/v2/view?tz=\(out)"
+    return out
+}
+
+/** The view's URL for this Mac's time zone */
+public func viewURL(_ base: String, _ tz: String) -> String {
+    "\(base)/v2/view?tz=\(queryValue(tz))"
+}
+
+/** The events' URL: every event the server keeps */
+public func eventsURL(_ base: String) -> String {
+    "\(base)/v2/events?after=0"
+}
+
+/** A provider's weekly series' URL: its weekly limit over the span the chart draws */
+public func historyURL(_ base: String, _ provider: String) -> String {
+    "\(base)/v2/history?provider=\(queryValue(provider))&window=\(TREND_WINDOW)&hours=\(Int(TREND_HOURS))"
 }

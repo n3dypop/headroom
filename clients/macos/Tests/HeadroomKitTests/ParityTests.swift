@@ -10,13 +10,13 @@ private let fixtureURL = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("windows/tests/parity.json")
 
-private func fixture() throws -> JSON {
+func fixture() throws -> JSON {
     let data = try Data(contentsOf: fixtureURL)
     return try XCTUnwrap(JSON.parse(data), "parity.json")
 }
 
 /** A value built by HeadroomKit as JSON (Bool, Double, String, NSNull, arrays, dictionaries) */
-private func toJSON(_ v: Any) -> JSON {
+func toJSON(_ v: Any) -> JSON {
     switch v {
     case is NSNull: return .null
     case let b as Bool: return .bool(b)
@@ -30,7 +30,7 @@ private func toJSON(_ v: Any) -> JSON {
 }
 
 /** Equal as JSON, numbers within rounding; the first difference, or nil */
-private func diff(_ a: JSON, _ b: JSON, _ path: String) -> String? {
+func diff(_ a: JSON, _ b: JSON, _ path: String) -> String? {
     switch (a, b) {
     case let (.number(x), .number(y)):
         return abs(x - y) <= 1e-12 * max(abs(x), 1) ? nil : "\(path): \(x) != \(y)"

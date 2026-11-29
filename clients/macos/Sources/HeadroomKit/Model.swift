@@ -19,7 +19,7 @@ let MAX_WINDOWS = 256
 
 /** The providers in the order they are shown */
 public let PROVIDER_ORDER = ["codex", "claude", "gemini"]
-private let DEFAULT_PROVIDERS = ["codex", "claude"]
+let DEFAULT_PROVIDERS = ["codex", "claude"]
 /** Every view carries these (possibly null) */
 private let VIEW_PROVIDERS = ["claude", "codex"]
 private let PROVIDER_STATUSES = ["ok", "stale", "error", "unavailable"]
@@ -34,7 +34,7 @@ private let PLAN_NAMES: [(String, String)] = [
     ("free", "Free"), ("go", "Go"), ("plus", "Plus"), ("pro", "Pro"), ("prolite", "Pro Lite"), ("max", "Max"), ("ultra", "Ultra"),
     ("team", "Team"), ("business", "Business"), ("enterprise", "Enterprise"), ("edu", "Edu"),
 ]
-private let ERROR_NAMES: [(String, String)] = [
+let ERROR_NAMES: [(String, String)] = [
     ("login_required", "Sign in required"), ("not_installed", "Not installed"), ("fetch_failed", "Couldn't fetch"),
     ("safety_stop", "Paused for safety"), ("account_changed", "Account changed, paused"), ("access_denied", "Access denied"),
 ]
@@ -42,7 +42,7 @@ private let SCOPE_NAMES: [(String, String)] = [("Codex extra", "Extra"), ("codex
 /** Shorter names where a column has room for about "Argon wk" */
 private let WIDGET_SCOPE_NAMES: [(String, String)] = [("Claude and GPT", "C+G")]
 
-private func lookup(_ table: [(String, String)], _ key: String) -> String? {
+func lookup(_ table: [(String, String)], _ key: String) -> String? {
     table.first { $0.0 == key }?.1
 }
 
@@ -118,6 +118,15 @@ public struct View {
     public var dataVersion: UInt64
     /** In the order of PROVIDER_ORDER */
     var providers: [Provider?]
+    /** Each provider's account boundary stamp, in the order of PROVIDER_ORDER (a weekly series read under another is not drawn with
+     * this view); nil when the server's were malformed */
+    var boundaries: [String?]?
+
+    /** A provider's boundary stamp, when known */
+    public func boundary(_ name: String) -> String? {
+        guard let i = PROVIDER_ORDER.firstIndex(of: name), let b = boundaries else { return nil }
+        return b[i]
+    }
 
     public func provider(_ name: String) -> Provider? {
         guard let i = PROVIDER_ORDER.firstIndex(of: name) else { return nil }
@@ -137,20 +146,20 @@ func utf16Prefix(_ s: String, _ max: Int) -> String {
     return out
 }
 
-private func text(_ v: JSON?, _ max: Int) -> String? {
+func text(_ v: JSON?, _ max: Int) -> String? {
     v?.string.map { utf16Prefix($0, max) }
 }
 
-private func num(_ v: JSON?) -> Double? {
+func num(_ v: JSON?) -> Double? {
     v?.number
 }
 
-private func oneOf(_ v: JSON?, _ list: [String]) -> String? {
+func oneOf(_ v: JSON?, _ list: [String]) -> String? {
     guard let s = v?.string else { return nil }
     return list.contains(s) ? s : nil
 }
 
-private func isWindowId(_ id: String) -> Bool {
+func isWindowId(_ id: String) -> Bool {
     let b = Array(id.utf8)
     return (1...64).contains(b.count) && b.allSatisfy { ($0 >= 97 && $0 <= 122) || ($0 >= 48 && $0 <= 57) || $0 == 95 }
 }
@@ -306,6 +315,19 @@ private func sanitizeProvider(_ p: JSON?) -> Sanitized {
     ))
 }
 
+/** The boundary stamps: every stamp a string of a time and a sequence number (claude's and codex's there); nil otherwise */
+private func sanitizeBoundaries(_ b: JSON?) -> [String?]? {
+    guard let o = b?.object else { return nil }
+    func ok(_ v: JSON?) -> String? {
+        v?.string.flatMap { isStamp($0) ? $0 : nil }
+    }
+    if !VIEW_PROVIDERS.allSatisfy({ ok(o[$0]) != nil }) { return nil }
+    for p in PROVIDER_ORDER {
+        if let v = o[p], !v.isNull, ok(v) == nil { return nil }
+    }
+    return PROVIDER_ORDER.map { ok(o[$0]) }
+}
+
 /** The server's view, checked as the widget checks it. nil if it can't be shown (the client keeps what it showed) */
 public func sanitizeView(_ body: JSON) -> View? {
     guard let o = body.object, o["view_version"]?.number == VIEW_VERSION else { return nil }
@@ -319,7 +341,7 @@ public func sanitizeView(_ body: JSON) -> View? {
         }
     }
     guard let v = o["data_version"]?.number, v.rounded(.towardZero) == v, v >= 0, v <= 9_007_199_254_740_991 else { return nil }
-    return View(dataVersion: UInt64(v), providers: providers)
+    return View(dataVersion: UInt64(v), providers: providers, boundaries: sanitizeBoundaries(o["boundaries"]))
 }
 
 // MARK: - Times
@@ -348,7 +370,7 @@ private func digits(_ s: Substring, _ n: Int) -> (Int, Substring)? {
 
 /** Local civil milliseconds (as if UTC) to an instant in a time zone: a time skipped by a clock change moves forward, a repeated
  * one is the first (as JavaScript reads it) */
-private func localToUTC(_ local: Double, _ tz: TimeZone) -> Double {
+func localToUTC(_ local: Double, _ tz: TimeZone) -> Double {
     let offset = { (t: Double) in Double(tz.secondsFromGMT(for: Date(timeIntervalSince1970: t / 1000))) * 1000 }
     // The offsets on either side of a change near this time; an instant is right when its own offset is the one it used
     let before = offset(local - 86_400_000)
@@ -427,7 +449,7 @@ func jsRound(_ x: Double) -> Double {
 }
 
 /** Math.min, which gives NaN when either is */
-private func jsMin(_ a: Double, _ b: Double) -> Double {
+func jsMin(_ a: Double, _ b: Double) -> Double {
     a.isNaN || b.isNaN ? .nan : Swift.min(a, b)
 }
 
@@ -502,7 +524,7 @@ public struct Group {
     public var rows: [Row]
 }
 
-private func defaultProviders(_ view: View) -> [String] {
+func defaultProviders(_ view: View) -> [String] {
     var out = DEFAULT_PROVIDERS
     out += PROVIDER_ORDER.filter { !DEFAULT_PROVIDERS.contains($0) && view.provider($0) != nil }
     return Array(out.prefix(3))
@@ -600,7 +622,14 @@ private struct Projection {
     var at: Double?
 }
 
-private func paceOf(_ w: Window) -> Double? {
+/** A limit's forecast as the weekly chart draws it (from the limit as the server sent it): whether it runs out before the reset,
+ * and when. nil when the bar draws no forecast */
+func projectionRaw(_ w: Window, _ now: Double) -> (runsOut: Bool, at: Double?)? {
+    let s = Shown(w: w, remainingPercent: 0, remainingPercentInt: 0, resetPassed: false, valueStatus: nil)
+    return projectionOf(s, now).map { ($0.runsOut, $0.at) }
+}
+
+func paceOf(_ w: Window) -> Double? {
     guard case .some(.some(let r)) = w.ratePace, r.isFinite, r > 0 else { return nil }
     return r
 }
@@ -739,7 +768,11 @@ private func remainingText(_ s: Shown) -> String {
 
 /** The length of a limit: 5h, Weekly, Monthly, 90m, ...; an unknown one by its label when that is one plain word */
 private func windowName(_ w: Window) -> String {
-    let id = w.id
+    windowNameOf(w.id, w.label)
+}
+
+/** A limit's name from its id (and its label, for an unknown one that is one plain word): "5h", "Weekly", "2h", "Limit" */
+func windowNameOf(_ id: String, _ label: String) -> String {
     for (part, name) in [("five_hour", "5h"), ("seven_day", "Weekly"), ("monthly", "Monthly"), ("primary", "Primary"), ("secondary", "Secondary")] {
         if id.contains(part) { return name }
     }
@@ -754,7 +787,7 @@ private func windowName(_ w: Window) -> String {
             return "\(jsNumber(n))m"
         }
     }
-    return plainWord(w.label) ? w.label : "Limit"
+    return plainWord(label) ? label : "Limit"
 }
 
 private func scopeName(_ scope: String) -> String {
@@ -1057,7 +1090,7 @@ private func detailTiles(_ s: Shown, _ now: Double) -> [Tile] {
 }
 
 /** A scope's name in the details (fuller than the widget's columns: Claude/GPT) */
-private func detailScopeName(_ scope: String) -> String {
+func detailScopeName(_ scope: String) -> String {
     lookup(SCOPE_NAMES, scope) ?? (plainWord(scope) ? scope : "Other")
 }
 

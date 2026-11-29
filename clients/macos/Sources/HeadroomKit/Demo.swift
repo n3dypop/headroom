@@ -70,3 +70,27 @@ public func demoBody(_ now: Double) -> JSON {
         "claude": claude, "codex": codex, "gemini": gemini,
     ])
 }
+
+/** The sample's weekly series (the widget's demoResult draws the same sawtooth): rising from 0% at each weekly reset to the value
+ * now, the cycle before it rising to 70% at most. A break on the point right after each reset */
+public func demoSeries(_ view: View, _ now: Double) -> [(String, [TrendPoint])] {
+    PROVIDER_ORDER.compactMap { p -> (String, [TrendPoint])? in
+        guard let w = view.provider(p)?.window(TREND_WINDOW) else { return nil }
+        let resetAgo = 7 * 1440 - (parseTime(w.resetsAt) - now) / MINUTE
+        var list: [JSON] = []
+        var m = -TREND_HOURS * 60
+        while m <= 0 {
+            let since = m + resetAgo
+            let used = since >= 0
+                ? Swift.max(0, w.usedPercent * (since / Swift.max(resetAgo, 1)))
+                : Swift.min(95, 70 * ((since + 7 * 1440) / (7 * 1440)))
+            list.append(.object([
+                "at": .string(at(now, m)), "used_percent": .number(jsRound(used * 10) / 10),
+                "break": since >= 0 && since < 120 ? .string("reset") : .null,
+            ]))
+            m += 120
+        }
+        let body = JSON.object(["provider": .string(p), "windows": .object([TREND_WINDOW: .array(list)])])
+        return sanitizeHistory(body, provider: p, now: now).map { (p, $0) }
+    }
+}

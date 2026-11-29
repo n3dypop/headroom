@@ -1,5 +1,5 @@
-// The Overview in Headroom's window: each provider with every limit and its facts, as the widget's details screen shows them
-// (detailModel). Laid out once per change into a short list of shapes and texts, which drawing (and scrolling) only replays; laid
+// The Overview in Headroom's window: each provider with every limit and its facts, then this week's usage and the history, as the
+// widget's details screen shows them (detailModel, chartModel, historyModel). Laid out once per change into a short list of shapes and texts, which drawing (and scrolling) only replays; laid
 // out again when the values change, every 30 seconds while it is shown (the ages and times move on), and when the look changes.
 // The sizes and colors are the Windows client's (clients/windows/src/details.rs).
 
@@ -42,6 +42,11 @@ private let CARD_PAD: CGFloat = 16
 private let GAP: CGFloat = 12
 private let TILE_GAP: CGFloat = 6
 private let ICON: CGFloat = 18
+/** The weekly chart's plot height (its width is the card's), and the history's icons */
+private let PLOT_H: CGFloat = 160
+private let EVENT_ICON: CGFloat = 16
+/** The chart's lines and the history's rules (the widget's line color) */
+private let LINE = color("#8e8e93", 0.22)
 
 /** The fonts, made once */
 private enum Fonts {
@@ -53,6 +58,14 @@ private enum Fonts {
     static let small = NSFont.systemFont(ofSize: 12)
     static let caption = NSFont.systemFont(ofSize: 11.5)
     static let value = NSFont.monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold)
+    static let day = NSFont.systemFont(ofSize: 11)
+    static let today = NSFont.systemFont(ofSize: 11, weight: .semibold)
+    static let scale = NSFont.systemFont(ofSize: 9)
+    static let legend = NSFont.systemFont(ofSize: 12)
+    static let dayHead = NSFont.systemFont(ofSize: 12, weight: .semibold)
+    static let time = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+    static let limit = NSFont.systemFont(ofSize: 11)
+    static let event = NSFont.systemFont(ofSize: 14)
 }
 
 /** What is drawn: laid out once, replayed by each draw */
@@ -62,12 +75,36 @@ private enum Op {
     case text(NSAttributedString, CGRect)
     case image(NSImage, CGRect)
     case bar(CGRect, Pieces?, String, NSColor)
+    /** A line or a ring, its width and dashes set on it */
+    case stroke(NSBezierPath, NSColor)
 
     var rect: CGRect {
         switch self {
         case .fill(let r, _, _), .oval(let r, _), .text(_, let r), .image(_, let r), .bar(let r, _, _, _): return r
+        case .stroke(let p, _): return p.bounds.insetBy(dx: -p.lineWidth - 1, dy: -p.lineWidth - 1)
         }
     }
+}
+
+/** A line through the points (round joins and caps for a usage line; dashes from `dash`) */
+private func path(_ points: [CGPoint], _ width: CGFloat, dash: [CGFloat] = [], round: Bool = false) -> NSBezierPath {
+    let p = NSBezierPath()
+    p.lineWidth = width
+    if round {
+        p.lineJoinStyle = .round
+        p.lineCapStyle = .round
+    }
+    if !dash.isEmpty { p.setLineDash(dash, count: dash.count, phase: 0) }
+    for (i, pt) in points.enumerated() {
+        if i == 0 { p.move(to: pt) } else { p.line(to: pt) }
+    }
+    return p
+}
+
+/** A text placed by its baseline, from `x` or centered on it */
+private func label(_ s: String, _ font: NSFont, _ color: NSColor, x: CGFloat, baseline: CGFloat, centered: Bool = false) -> Op {
+    let (a, size) = measure(s, font, color, 400)
+    return .text(a, CGRect(x: centered ? x - size.width / 2 : x, y: baseline - ceil(font.ascender), width: size.width, height: size.height))
 }
 
 /** A text of at most `width`, wrapped, and its size */
@@ -165,6 +202,27 @@ final class OverviewView: NSView {
             out.append(.fill(CGRect(x: PAD, y: y, width: cw, height: h), 12, c.card))
             out += inner
             y += h + GAP
+        }
+        // This week's usage, then the history (the sample has no events)
+        if let view {
+            let read: ([(String, [TrendPoint])], Events?) = mode == .demo ? (demoSeries(view, now), nil) : Weekly.shown(app, view)
+            let (series, events) = read
+            let cw = w - 2 * PAD
+            let tz = TimeZone.current
+            if let chart = chartModel(view, series, now, tz, width: Double(cw - 2 * CARD_PAD), height: Double(PLOT_H)) {
+                var inner: [Op] = []
+                let h = weekCard(chart, PAD, y, cw, c, &inner)
+                out.append(.fill(CGRect(x: PAD, y: y, width: cw, height: h), 12, c.card))
+                out += inner
+                y += h + GAP
+            }
+            if let events {
+                var inner: [Op] = []
+                let h = historyCard(historyModel(events.events, provider: nil, now, tz), PAD, y, cw, c, &inner)
+                out.append(.fill(CGRect(x: PAD, y: y, width: cw, height: h), 12, c.card))
+                out += inner
+                y += h + GAP
+            }
         }
         ops = out
         height = y + 16
@@ -302,6 +360,143 @@ final class OverviewView: NSView {
         return y - top + 8
     }
 
+    /** The weekly chart's card: the heading with the providers on its right ("No weekly data yet" without a series), the chart, and
+     * what its lines are. Its height */
+    private func weekCard(_ chart: Chart, _ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ c: WindowColors, _ out: inout [Op]) -> CGFloat {
+        let (ix, iw) = (x + CARD_PAD, w - 2 * CARD_PAD)
+        var y = top + CARD_PAD
+        let (hl, hs) = measure("Weekly usage", Fonts.name, c.ink, iw)
+        out.append(.text(hl, CGRect(origin: CGPoint(x: ix, y: y), size: hs)))
+        let mid = y + hs.height / 2
+        var rx = ix + iw
+        let items: [(String, NSColor?)] = chart.legend.map { list in list.map { ($0.name, color($0.color)) } } ?? [("No weekly data yet", nil)]
+        for (name, dot) in items.reversed() {
+            let (nl, ns) = measure(name, Fonts.small, c.sub, iw / 2)
+            rx -= ns.width
+            out.append(.text(nl, CGRect(x: rx, y: mid - ns.height / 2, width: ns.width, height: ns.height)))
+            if let dot {
+                rx -= 12
+                out.append(.oval(CGRect(x: rx, y: mid - 3.5, width: 7, height: 7), dot))
+            }
+            rx -= 12
+        }
+        y += hs.height + 8
+        // The plot, then its lines in the widget's order: days, the 0/50/100% lines, resets, even pace, usage, forecasts
+        let py = y
+        let at = { (p: XY) in CGPoint(x: ix + CGFloat(p.x), y: py + CGFloat(p.y)) }
+        out.append(.fill(CGRect(x: ix, y: py, width: iw, height: PLOT_H), 8, c.track.withAlphaComponent(0.5)))
+        for dx in chart.days {
+            out.append(.stroke(path([CGPoint(x: ix + CGFloat(dx), y: py), CGPoint(x: ix + CGFloat(dx), y: py + PLOT_H)], 0.5), LINE))
+        }
+        for gy in chart.grid {
+            out.append(.stroke(path([CGPoint(x: ix, y: py + CGFloat(gy)), CGPoint(x: ix + iw, y: py + CGFloat(gy))], 0.5), LINE))
+        }
+        for r in chart.resets {
+            let rxp = ix + CGFloat(r.x)
+            out.append(.stroke(path([CGPoint(x: rxp, y: py), CGPoint(x: rxp, y: py + PLOT_H)], 1, dash: [3, 3]), color(r.color, 0.8)))
+        }
+        for g in chart.guides {
+            out.append(.stroke(path([at(g.from), at(g.to)], 1), color(g.color, 0.45)))
+        }
+        for l in chart.lines {
+            for pts in l.lines {
+                if pts.count == 1 {
+                    let p = at(pts[0])
+                    out.append(.oval(CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5), color(l.color)))
+                } else {
+                    out.append(.stroke(path(pts.map(at), 2.5, round: true), color(l.color)))
+                }
+            }
+        }
+        for f in chart.forecasts {
+            out.append(.stroke(path([at(f.from), at(f.to)], 1.5, dash: [2, 2.5]), color(f.color, 0.9)))
+            if f.runsOut {
+                let p = at(f.to)
+                let ring = NSBezierPath(ovalIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6))
+                ring.lineWidth = 1.5
+                out.append(.stroke(ring, color(f.color)))
+            }
+        }
+        for s in chart.scale {
+            out.append(label(s.text, Fonts.scale, c.sub, x: ix + 4, baseline: py + CGFloat(s.y)))
+        }
+        for l in chart.labels {
+            out.append(label(l.text, l.today ? Fonts.today : Fonts.day, l.today ? c.ink : c.sub, x: ix + CGFloat(l.x), baseline: py + PLOT_H + 13,
+                             centered: true))
+        }
+        y += PLOT_H + 16 + 6
+        // What the lines are, centered under the chart
+        let samples: [(String, CGFloat, [CGFloat], CGFloat)] = [
+            ("Used", 2.5, [], 1), ("Forecast", 1.5, [2, 2.5], 1), ("Even pace", 1, [], 0.6), ("Reset", 1, [3, 3], 1),
+        ]
+        let texts = samples.map { measure($0.0, Fonts.legend, c.sub, iw) }
+        let rowH = texts.map { $0.1.height }.max() ?? 14
+        let total = texts.map { 18 + 4 + $0.1.width }.reduce(0, +) + 12 * CGFloat(samples.count - 1)
+        var lx = ix + max(0, (iw - total) / 2)
+        for (sample, text) in zip(samples, texts) {
+            let ly = y + rowH / 2
+            out.append(.stroke(path([CGPoint(x: lx, y: ly), CGPoint(x: lx + 18, y: ly)], sample.1, dash: sample.2), c.sub.withAlphaComponent(sample.3)))
+            lx += 18 + 4
+            out.append(.text(text.0, CGRect(x: lx, y: y + (rowH - text.1.height) / 2, width: text.1.width, height: text.1.height)))
+            lx += text.1.width + 12
+        }
+        y += rowH
+        return y - top + CARD_PAD
+    }
+
+    /** The history's card: newest first, by day; each row the time, the provider's icon, the limit and what happened. Its height */
+    private func historyCard(_ days: [HistoryDay], _ x: CGFloat, _ top: CGFloat, _ w: CGFloat, _ c: WindowColors, _ out: inout [Op]) -> CGFloat {
+        let (ix, iw) = (x + CARD_PAD, w - 2 * CARD_PAD)
+        var y = top + CARD_PAD
+        let (hl, hs) = measure("History", Fonts.name, c.ink, iw)
+        out.append(.text(hl, CGRect(origin: CGPoint(x: ix, y: y), size: hs)))
+        y += hs.height + 10
+        if days.isEmpty {
+            let (ml, ms) = measure("Nothing in the last 8 days", Fonts.body, c.sub, iw)
+            out.append(.text(ml, CGRect(origin: CGPoint(x: ix, y: y), size: ms)))
+            y += ms.height
+        }
+        for (n, d) in days.enumerated() {
+            if n > 0 { y += 12 }
+            // A day of times that couldn't be read has an empty heading (its room is kept)
+            let (dl, ds) = measure(d.day.isEmpty ? " " : d.day.uppercased(), Fonts.dayHead, c.sub, iw)
+            out.append(.text(dl, CGRect(origin: CGPoint(x: ix, y: y), size: ds)))
+            y += ds.height + 4
+            for (i, r) in d.rows.enumerated() {
+                if i > 0 { out.append(.fill(CGRect(x: ix, y: y, width: iw, height: 1), 0, LINE)) }
+                let rowTop = y + 6
+                let (tl, ts) = measure(r.time, Fonts.time, c.sub, iw)
+                let iconX = ix + max(70, ts.width) + 8
+                var rx = iconX + EVENT_ICON + 8
+                var limit: (NSAttributedString, CGSize)?
+                if let l = r.limit {
+                    let m = measure(l, Fonts.limit, c.sub, iw / 3)
+                    limit = m
+                    rx += m.1.width + 8
+                }
+                let (wl, ws) = measure(r.what, Fonts.event, c.ink, max(1, ix + iw - rx))
+                let rowH = max(EVENT_ICON, ts.height, limit?.1.height ?? 0, ws.height)
+                let mid = rowTop + rowH / 2
+                out.append(.text(tl, CGRect(x: ix, y: mid - ts.height / 2, width: ts.width, height: ts.height)))
+                if let p = r.provider {
+                    if let image = icon(p) {
+                        let size = iconBox(image.size.height > 0 ? image.size.width / image.size.height : 1, EVENT_ICON)
+                        out.append(.image(image, CGRect(x: iconX + (EVENT_ICON - size.width) / 2, y: mid - size.height / 2, width: size.width,
+                                                        height: size.height)))
+                    } else {
+                        out.append(.oval(CGRect(x: iconX + EVENT_ICON / 2 - 5, y: mid - 5, width: 10, height: 10), color(brandColor(p))))
+                    }
+                }
+                if let m = limit {
+                    out.append(.text(m.0, CGRect(x: iconX + EVENT_ICON + 8, y: mid - m.1.height / 2, width: m.1.width, height: m.1.height)))
+                }
+                out.append(.text(wl, CGRect(x: rx, y: mid - ws.height / 2, width: ws.width, height: ws.height)))
+                y = rowTop + rowH + 6
+            }
+        }
+        return y - top + CARD_PAD - 4
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         WindowColors.of(effectiveAppearance).bg.setFill()
         dirtyRect.fill()
@@ -319,6 +514,9 @@ final class OverviewView: NSView {
                 i.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             case let .bar(r, p, hex, track):
                 bar(r, p, hex, track)
+            case let .stroke(p, c):
+                c.setStroke()
+                p.stroke()
             }
         }
     }
