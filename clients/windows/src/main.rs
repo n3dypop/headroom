@@ -20,6 +20,7 @@ mod startup;
 mod theme;
 mod tray;
 mod week;
+mod weekly;
 
 mod icons {
     include!(concat!(env!("OUT_DIR"), "/icons.rs"));
@@ -172,6 +173,12 @@ pub fn snapshot() -> Snapshot {
         },
         fetched_at: i.fetched_at,
     }
+}
+
+/** In live mode: the settings' generation, the server and the settings (to take the token from, off the window's thread) */
+pub fn live_job() -> Option<(u64, String, Settings)> {
+    let i = inner();
+    (mode_of(&i) == Mode::Live).then(|| (i.generation, i.settings.url.clone(), i.settings.clone()))
 }
 
 /** The line under the card: where the values come from and how old they are; and whether it warns */

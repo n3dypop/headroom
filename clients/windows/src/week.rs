@@ -498,7 +498,7 @@ fn cycle_end(w: &Window, now: f64) -> Option<f64> {
 fn clip(a: [f64; 2], b: [f64; 2], r: &Range) -> Option<[[f64; 2]; 2]> {
     let t0 = a[0].max(r.start);
     let t1 = b[0].min(r.end);
-    if !(t1 > t0) {
+    if t1.partial_cmp(&t0) != Some(std::cmp::Ordering::Greater) {
         return None;
     }
     let at = |t: f64| a[1] + ((b[1] - a[1]) * (t - a[0])) / (b[0] - a[0]);

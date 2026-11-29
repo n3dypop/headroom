@@ -222,9 +222,36 @@ impl ReadError {
 
 /// Read the view. Returns its JSON (checked to be an object; model.rs checks the rest as the widget does)
 pub fn read_view(base: &str, token: &str, tz: &str) -> Result<serde_json::Value, ReadError> {
+    read_json(base, &view_url(base, tz), token)
+}
+
+/// Read the events after none (the server keeps the last 8 days'): JSON, checked by week.rs as the widget does
+pub fn read_events(base: &str, token: &str) -> Result<serde_json::Value, ReadError> {
+    read_json(base, &format!("{base}/v2/events?after=0"), token)
+}
+
+/// Read a provider's weekly series (the weekly limit's, 7 days and 2 hours): JSON, checked by week.rs as the widget does
+pub fn read_history(
+    base: &str,
+    token: &str,
+    provider: &str,
+) -> Result<serde_json::Value, ReadError> {
+    if !crate::model::PROVIDER_ORDER.contains(&provider) {
+        return Err(ReadError::NotSetUp);
+    }
+    read_json(
+        base,
+        &format!("{base}/v2/history?provider={provider}&window=seven_day&hours=170"),
+        token,
+    )
+}
+
+/// One GET of the server's JSON (an object) at a URL under its origin, with the token in the Authorization header only
+fn read_json(base: &str, url: &str, token: &str) -> Result<serde_json::Value, ReadError> {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     // Only to an https origin, checked again right before sending the token
-    if normalize_base_url(base).as_deref() != Some(base) {
+    if normalize_base_url(base).as_deref() != Some(base) || !url.starts_with(&format!("{base}/v2/"))
+    {
         return Err(ReadError::NotSetUp);
     }
     // The OS TLS and certificate store (SChannel), as the agent uses
@@ -241,7 +268,7 @@ pub fn read_view(base: &str, token: &str, tz: &str) -> Result<serde_json::Value,
         .build()
         .into();
     let response = agent
-        .get(&view_url(base, tz))
+        .get(url)
         .header("Authorization", &format!("Bearer {token}"))
         .header("Accept", "application/json")
         .header("User-Agent", USER_AGENT)
