@@ -112,7 +112,7 @@ final class StatusItemController: NSObject {
     private func rebuild() {
         let menu = NSMenu()
         if let v = update {
-            let get = NSMenuItem(title: "Update to v(v)…", action: #selector(openRelease), keyEquivalent: "")
+            let get = NSMenuItem(title: "Update to v\(v)…", action: #selector(openRelease), keyEquivalent: "")
             get.target = self
             menu.addItem(get)
             menu.addItem(.separator())

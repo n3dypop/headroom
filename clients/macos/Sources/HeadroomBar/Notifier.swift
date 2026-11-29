@@ -282,8 +282,8 @@ final class Notifier: NSObject {
                 self.readAuthorization()
                 self.onAuthorization?()
                 if granted {
-                    self.post(id: UPDATE_NOTICE + v.description, title: "Headroom v(v) is available",
-                              body: "Choose Update to v(v)… in Headroom's menu bar menu.", provider: "update")
+                    self.post(id: UPDATE_NOTICE + v.description, title: "Headroom v\(v) is available",
+                              body: "Choose Update to v\(v)… in Headroom's menu bar menu.", provider: "update")
                 }
             }
         }
