@@ -1,5 +1,6 @@
-// Starting at login: a LaunchAgent of the user's own (~/Library/LaunchAgents/com.headroom.desktop.plist) that runs this executable.
-// The app is a bare executable, not an app bundle, so the system's login items for apps don't apply. Kept by the system only: the
+// Starting at login: a LaunchAgent of the user's own (~/Library/LaunchAgents/com.headroom.desktop.plist) that runs this executable
+// (Headroom.app/Contents/MacOS/HeadroomBar in the package, or a bare one built from source, which has no app bundle for the system's
+// login items for apps; the agent also gives the restart after a crash, which they don't). Kept by the system only: the
 // settings file doesn't hold it; whether it runs is the system's to say (the user can turn it off in System Settings > Login
 // Items). Used off the main thread. It also starts the app again when it ends abnormally (a crash), not when it is quit.
 

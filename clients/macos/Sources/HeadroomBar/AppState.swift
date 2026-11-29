@@ -24,6 +24,9 @@ final class AppState {
     var onChange: (() -> Void)?
     /** Told (on the main thread) when the notch's prefs changed: it is placed and drawn again */
     var onPrefs: (() -> Void)?
+    /** Told (on the reading thread) after a view was read and taken, with the settings and the token it was read with (set before
+     * the reading starts) */
+    var onViewRead: ((UInt64, Settings, String) -> Void)?
     /** Moves on with every prefs change (under the lock): a write that a later one follows is skipped */
     private var prefsChange: UInt64 = 0
     /** Why the last write of the prefs failed, kept until a later write succeeds (under the lock) */
@@ -234,18 +237,23 @@ final class AppState {
                     self.tokenKnown && s.mode == .live && s.schedule.mayRead(monoMs()) ? (s.generation, s.settings) : nil
                 }
                 if let (generation, settings) = job {
-                    let result: Result<JSON, ReadError> = keep.read(settings).map { readView(base: settings.url, token: $0, tz: TimeZone.current.identifier) }
+                    let token = keep.read(settings)
+                    let result: Result<JSON, ReadError> = token.map { readView(base: settings.url, token: $0, tz: TimeZone.current.identifier) }
                         ?? .failure(.notSetUp)
                     // Checked before taking the lock (a large answer doesn't hold up the screen)
                     let checked = result.map { sanitizeView($0) }
-                    with { s in
+                    let taken = with { s -> Bool in
                         if s.generation == generation {
                             s.take(checked, now: nowMs(), mono: monoMs())
+                            if case .success(.some) = checked { return true }
                         } else {
                             // Settings changed meanwhile: the result isn't shown, but the server was read, so its 5 minutes count
                             s.withSchedule(of: settings.url) { $0.readAnyway(monoMs()) }
                         }
+                        return false
                     }
+                    // Right after a view: the notifications' events and reminders (nothing read of its own accord)
+                    if taken, let token { onViewRead?(generation, settings, token) }
                 }
                 let wait = with { s in s.mode == .live ? max(1000, s.schedule.waitMs(monoMs())) : 3_600_000 }
                 changed()

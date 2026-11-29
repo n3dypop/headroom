@@ -1,5 +1,5 @@
-# Builds the macOS client and checks it shows what the widget shows (the same tests/parity.json as the Windows client), on every
-# push that touches it, on any branch, and on pull requests
+# Builds the macOS client and checks it shows what the widget shows (the same tests/parity.json as the Windows client), then packs
+# Headroom.app as a release does and checks the bundle, on every push that touches it, on any branch, and on pull requests
 name: macOS client
 
 on:
@@ -8,11 +8,13 @@ on:
       - "clients/macos/**"
       - "clients/windows/tests/parity.json"
       - ".github/workflows/macos-client.yml"
+      - "scripts/package-desktop-macos.sh"
   pull_request:
     paths:
       - "clients/macos/**"
       - "clients/windows/tests/parity.json"
       - ".github/workflows/macos-client.yml"
+      - "scripts/package-desktop-macos.sh"
 
 permissions:
   contents: read
@@ -49,3 +51,15 @@ jobs:
         run: swift build --package-path clients/macos -c release
       - name: Test
         run: swift test --package-path clients/macos
+      - name: Package
+        run: |
+          bash scripts/package-desktop-macos.sh
+          mkdir -p "$RUNNER_TEMP/package"
+          tar -xzf dist/headroom-desktop-*-macos-arm64.tar.gz -C "$RUNNER_TEMP/package"
+          app=$(ls -d "$RUNNER_TEMP"/package/*/Headroom.app)
+          codesign --verify --deep --strict "$app"
+          plist="$app/Contents/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = dev.headroom.desktop
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = HeadroomBar
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$plist")" = true
+          test -x "$app/Contents/MacOS/HeadroomBar"
