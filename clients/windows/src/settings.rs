@@ -77,6 +77,12 @@ const LABEL: i32 = 1000;
 
 const WIDTH: i32 = 860;
 const HEIGHT: i32 = 600;
+/** The least height of the client area at 96 DPI when it is fitted to a small screen: the lowest settings (the icon choices)
+ * and the status line under them all show, apart */
+const MIN_HEIGHT: i32 = 424;
+/** The status line's place above the client area's bottom, and its height */
+const STATUS_UP: i32 = 44;
+const STATUS_H: i32 = 36;
 /** The sidebar's width */
 const SIDE: i32 = 200;
 const STYLE: WINDOW_STYLE = WINDOW_STYLE(
@@ -795,22 +801,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_DPICHANGED => {
                 let dpi = ((wp.0 >> 16) & 0xffff) as u32;
                 let at = *(lp.0 as *const RECT);
-                let mut full = RECT {
-                    left: 0,
-                    top: 0,
-                    right: WIDTH * dpi as i32 / 96,
-                    bottom: HEIGHT * dpi as i32 / 96,
-                };
-                let _ = AdjustWindowRectExForDpi(&mut full, STYLE, false, WS_EX_CONTROLPARENT, dpi);
+                let (fw, fh) = outer(WIDTH, HEIGHT, dpi);
                 // The screen is the one Windows suggests it for (the restored size could reach back into the one it left)
                 let r = fitted(
                     RECT {
                         left: at.left,
                         top: at.top,
-                        right: at.left + full.right - full.left,
-                        bottom: at.top + full.bottom - full.top,
+                        right: at.left + fw,
+                        bottom: at.top + fh,
                     },
                     &at,
+                    dpi,
                 );
                 let _ = SetWindowPos(
                     hwnd,
@@ -858,8 +859,37 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
 }
 
-/** A window rectangle cut to the work area of the screen `on` is on (no larger, and moved inside) */
-fn fitted(r: RECT, on: &RECT) -> RECT {
+/** The window's size for a client area of `w`×`h` (at 96 DPI) at a DPI */
+fn outer(w: i32, h: i32, dpi: u32) -> (i32, i32) {
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: w * dpi as i32 / 96,
+        bottom: h * dpi as i32 / 96,
+    };
+    unsafe {
+        let _ = AdjustWindowRectExForDpi(&mut r, STYLE, false, WS_EX_CONTROLPARENT, dpi);
+    }
+    (r.right - r.left, r.bottom - r.top)
+}
+
+/** A window rectangle fitted to a work area: no larger (but no shorter than `least`, nor narrower than the settings), and moved
+ * inside it (from its top left, if it is still larger) */
+fn fit_in(r: RECT, a: RECT, least: (i32, i32)) -> RECT {
+    let w = (r.right - r.left).min(a.right - a.left).max(least.0);
+    let h = (r.bottom - r.top).min(a.bottom - a.top).max(least.1);
+    let left = r.left.min(a.right - w).max(a.left);
+    let top = r.top.min(a.bottom - h).max(a.top);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
+/** A window rectangle fitted to the work area of the screen `on` is on, at a DPI */
+fn fitted(r: RECT, on: &RECT, dpi: u32) -> RECT {
     unsafe {
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -869,17 +899,7 @@ fn fitted(r: RECT, on: &RECT) -> RECT {
         if !GetMonitorInfoW(monitor, &mut info).as_bool() {
             return r;
         }
-        let a = info.rcWork;
-        let w = (r.right - r.left).min(a.right - a.left);
-        let h = (r.bottom - r.top).min(a.bottom - a.top);
-        let left = r.left.clamp(a.left, a.right - w);
-        let top = r.top.clamp(a.top, a.bottom - h);
-        RECT {
-            left,
-            top,
-            right: left + w,
-            bottom: top + h,
-        }
+        fit_in(r, info.rcWork, outer(WIDTH, MIN_HEIGHT, dpi))
     }
 }
 
@@ -1116,7 +1136,7 @@ fn controls() -> Vec<Control> {
         // In every section
         Control {
             page: None,
-            ..label("", ID_STATUS, (X, HEIGHT - 52, CW, 36), 1)
+            ..label("", ID_STATUS, (X, HEIGHT - STATUS_UP, CW, STATUS_H), 1)
         },
     ]
 }
@@ -1152,8 +1172,7 @@ fn lay_out(dlg: HWND, dpi: u32) {
             let (x, mut y, cw, ch) = c.rect;
             // The status line at the bottom, however tall the window could be
             if c.id == ID_STATUS {
-                // Always in view, even when a high scale on a small screen leaves less room than the sections take
-                y = (bottom - 44).max(0);
+                y = (bottom - STATUS_UP).max(0);
             }
             let font = if c.head { head } else { body };
             if c.checkbox {
@@ -1207,16 +1226,6 @@ fn lay_out(dlg: HWND, dpi: u32) {
             Some(WPARAM(0)),
             Some(LPARAM(s(NAV_H) as isize)),
         );
-        // The status line over what it may overlap in a very short window (its result stays readable)
-        let _ = SetWindowPos(
-            item(dlg, ID_STATUS),
-            Some(HWND_TOP),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        );
         for f in [old_body, old_head] {
             if f != 0 {
                 let _ = DeleteObject(HGDIOBJ(f as *mut _));
@@ -1263,23 +1272,28 @@ fn build(page: usize) -> Result<()> {
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
         let place = |dpi: u32| {
-            let mut r = RECT {
-                left: 0,
-                top: 0,
-                right: WIDTH * dpi as i32 / 96,
-                bottom: HEIGHT * dpi as i32 / 96,
-            };
-            let _ = AdjustWindowRectExForDpi(&mut r, STYLE, false, WS_EX_CONTROLPARENT, dpi);
-            // No larger than the work area (a high scale on a small screen): the Overview scrolls, the settings fit
-            let w = (r.right - r.left).min(area.right - area.left);
-            let h = (r.bottom - r.top).min(area.bottom - area.top);
+            let (w, h) = outer(WIDTH, HEIGHT, dpi);
+            // Centered, and no larger than the work area (a high scale on a small screen) but never so short that the settings
+            // and the status line meet: the Overview scrolls
+            let left = area.left + (area.right - area.left - w) / 2;
+            let top = area.top + (area.bottom - area.top - h) / 2;
+            let r = fit_in(
+                RECT {
+                    left,
+                    top,
+                    right: left + w,
+                    bottom: top + h,
+                },
+                area,
+                outer(WIDTH, MIN_HEIGHT, dpi),
+            );
             let _ = SetWindowPos(
                 dlg,
                 None,
-                area.left + (area.right - area.left - w) / 2,
-                area.top + (area.bottom - area.top - h) / 2,
-                w,
-                h,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
                 SWP_NOZORDER,
             );
         };
@@ -1370,4 +1384,52 @@ fn build(page: usize) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /** At the least height, every setting ends above the status line (a list counts as its closed height) */
+    #[test]
+    fn the_least_height_keeps_the_settings_clear_of_the_status_line() {
+        let status = MIN_HEIGHT - STATUS_UP;
+        for c in controls().iter().filter(|c| c.page.is_some()) {
+            let (_, y, _, h) = c.rect;
+            let h = if c.class == "COMBOBOX" { 24 } else { h };
+            assert!(y + h + 8 <= status, "{} ends at {}", c.id, y + h);
+        }
+    }
+
+    /** Every setting fits the width */
+    #[test]
+    fn the_settings_fit_the_width() {
+        for c in controls() {
+            let (x, _, w, _) = c.rect;
+            assert!(x + w <= WIDTH - 20, "{} ends at {}", c.id, x + w);
+        }
+    }
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn fitting_cuts_to_the_work_area_but_not_below_the_least() {
+        let area = rect(0, 0, 1000, 500);
+        // Cut to the area's height, moved inside it
+        let r = fit_in(rect(100, 100, 900, 700), area, (800, 300));
+        assert_eq!((r.left, r.top, r.right, r.bottom), (100, 0, 900, 500));
+        // An area shorter than the least: the least, from the area's top
+        let r = fit_in(rect(100, 100, 900, 700), rect(0, 0, 1000, 200), (800, 300));
+        assert_eq!((r.left, r.top, r.right, r.bottom), (100, 0, 900, 300));
+        // Narrower too: from its left
+        let r = fit_in(rect(100, 100, 900, 700), rect(50, 0, 600, 200), (800, 300));
+        assert_eq!((r.left, r.right), (50, 850));
+    }
 }
