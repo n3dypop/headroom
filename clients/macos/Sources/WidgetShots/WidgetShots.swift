@@ -1,8 +1,7 @@
 // Draws the widget's pages to PNG files without a widget host, for looking at them next to the iPhone widget (CI keeps them):
 //   swift run --package-path clients/macos WidgetShots <folder> [clients/windows/tests/parity.json]
 // Each size, light and dark: the sample, its last values after a failed read, nothing set yet, an error, a file that can't be read,
-// and the first views of the parity
-// fixture at their first time. Not part of the app.
+// and the first views of the parity fixture at their first time. Not part of the app.
 
 import AppKit
 import Foundation
