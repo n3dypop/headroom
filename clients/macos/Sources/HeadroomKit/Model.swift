@@ -25,7 +25,7 @@ private let VIEW_PROVIDERS = ["claude", "codex"]
 private let PROVIDER_STATUSES = ["ok", "stale", "error", "unavailable"]
 private let RECENT_QUALITIES = ["exact", "approx", "unknown"]
 private let CONFIDENCES = ["high", "medium", "low", "insufficient"]
-private let NOT_AVAILABLE = "Not available"
+let NOT_AVAILABLE = "Not available"
 private let NOT_STARTED = "On first use"
 private let RESET_UNKNOWN = "Reset unknown"
 private let GRAY = "#8e8e93"
@@ -64,7 +64,7 @@ public func brandColor(_ provider: String) -> String {
     }
 }
 
-private func freshColor(_ level: String) -> String {
+func freshColor(_ level: String) -> String {
     switch level {
     case "fresh": return "#34C759"
     case "limit": return "#FF3B30"
@@ -465,7 +465,7 @@ public struct Shown {
 }
 
 /** When the recent consumption of a limit at 100% becomes 0 (nothing more can be used at the limit) */
-private func recentSettledAt(_ w: Window) -> Double? {
+func recentSettledAt(_ w: Window) -> Double? {
     let fetched = parseTime(w.fetchedAt)
     guard let span = w.recentMinutes, span > 0 else { return nil }
     let recent = w.recentConsumedPercent ?? 0
@@ -560,8 +560,9 @@ private func sortRows(_ rows: [Row]) -> [Row] {
     }.map(\.element)
 }
 
-/** The groups the client shows (the widget's groupsOf with no parameter and every per-model limit) */
-func groupsOf(_ view: View, _ now: Double) -> [Group] {
+/** The groups the client shows: the widget's groupsOf with no parameter, with every per-model limit (its large size) or, without
+ * allScoped, only those at 100% (its small and medium sizes) */
+func groupsOf(_ view: View, _ now: Double, allScoped: Bool = true) -> [Group] {
     let listed = defaultProviders(view)
     // The widget's selectWindows: the overall limits of every provider, then the per-model ones at 100%
     var items: [(String, Shown)] = []
@@ -582,8 +583,8 @@ func groupsOf(_ view: View, _ now: Double) -> [Group] {
         let p = view.provider(provider)
         var rows: [Row] = items.filter { $0.0 == provider }.map { .window($0.1) }
         if let p {
-            // Every per-model limit, after the overall ones; then other makers' models the provider offers
-            for detail in [false, true] {
+            // Every per-model limit (allScoped), after the overall ones; then other makers' models the provider offers
+            for detail in allScoped ? [false, true] : [true] {
                 for id in p.windowIds {
                     guard let w = p.window(id) else { continue }
                     let wanted = detail ? w.detailOnly : (w.scope != nil && !w.detailOnly)
@@ -618,10 +619,11 @@ private func limitLifted(_ p: Provider, _ ids: [String], _ now: Double) -> Bool 
     return windows.contains(where: passed) && !(windows + overall).contains { $0.usedPercent >= 100 && !passed($0) }
 }
 
-/** The header dot: fresh, stale, old by the oldest value's age; limit while the provider is at its limit; unknown */
-private func freshnessOf(_ view: View, _ provider: String, _ now: Double) -> String {
+/** The header dot: fresh, stale, old by the oldest value's age (of the limits named, else the overall ones); limit while the
+ * provider is at its limit; unknown */
+func freshnessOf(_ view: View, _ provider: String, _ now: Double, ids: [String]? = nil) -> String {
     guard let p = view.provider(provider) else { return "unknown" }
-    let list = p.mainWindowIds.isEmpty ? p.windows.map(\.id) : p.mainWindowIds
+    let list = ids ?? (p.mainWindowIds.isEmpty ? p.windows.map(\.id) : p.mainWindowIds)
     let oldest = list.compactMap { p.window($0) }.map { parseTime($0.fetchedAt) }.filter(\.isFinite).min()
     if p.blocked == true && !limitLifted(p, list, now) { return "limit" }
     guard let oldest else { return "unknown" }
@@ -682,7 +684,7 @@ public struct Pieces {
     }
 }
 
-private func pieces(_ s: Shown, _ now: Double) -> Pieces {
+func pieces(_ s: Shown, _ now: Double) -> Pieces {
     let clamp = { (x: Double) in Swift.min(1, Swift.max(0, x)) }
     let used = clamp((s.w.usedPercent.isNaN ? 0 : s.w.usedPercent) / 100)
     var recent = 0.0
@@ -695,12 +697,12 @@ private func pieces(_ s: Shown, _ now: Double) -> Pieces {
 
 // MARK: - Words
 
-private enum When {
+enum When {
     case timer(Double)
     case text(String)
 }
 
-private struct TimeShort {
+struct TimeShort {
     var warn: Bool
     var when: When
     var symbol: String?
@@ -728,7 +730,7 @@ private func resetPassed(_ w: Window, _ now: Double) -> Bool {
 }
 
 /** Whether the forecast run-out time has passed with no newer value, before the reset */
-private func runOutPassed(_ s: Shown, _ now: Double) -> Bool {
+func runOutPassed(_ s: Shown, _ now: Double) -> Bool {
     let reset = parseTime(s.w.resetsAt)
     if !reset.isFinite || reset <= now { return false }
     guard let before = projectionOf(s, parseTime(s.w.fetchedAt)), before.runsOut, let at = before.at else { return false }
@@ -736,7 +738,7 @@ private func runOutPassed(_ s: Shown, _ now: Double) -> Bool {
 }
 
 /** The time of a limit: its run-out time when it will run out before the reset (warn), else its reset; or what they turned into */
-private func timeShort(_ s: Shown, _ now: Double) -> TimeShort? {
+func timeShort(_ s: Shown, _ now: Double) -> TimeShort? {
     if let p = projectionOf(s, now), p.runsOut, let at = p.at {
         if at - now < MINUTE { return TimeShort(warn: true, when: .text("Soon"), symbol: nil) }
         return TimeShort(warn: true, when: whenShort(at, now), symbol: nil)
@@ -771,7 +773,7 @@ private func timeLine(_ s: Shown, _ now: Double) -> (String, Bool) {
 }
 
 /** What is left: "0%" at the limit, one decimal below 1% (at least 0.1%), else a whole number */
-private func remainingText(_ s: Shown) -> String {
+func remainingText(_ s: Shown) -> String {
     if s.w.usedPercent >= 100 { return "0%" }
     let raw = s.remainingPercent
     if raw > 0 && raw < 1 {
@@ -805,12 +807,12 @@ func windowNameOf(_ id: String, _ label: String) -> String {
     return plainWord(label) ? label : "Limit"
 }
 
-private func scopeName(_ scope: String) -> String {
+func scopeName(_ scope: String) -> String {
     lookup(WIDGET_SCOPE_NAMES, scope) ?? lookup(SCOPE_NAMES, scope) ?? (plainWord(scope) ? scope : "Other")
 }
 
 /** A row's heading: "5h limit", "Wk limit", "Fable wk", "C+G 5h" */
-private func rowLabel(_ w: Window) -> String {
+func rowLabel(_ w: Window) -> String {
     let name = windowName(w)
     let short = name == "Weekly" ? "Wk" : name == "Monthly" ? "Mo" : name
     // An empty scope reads as none (it is falsy to the widget)

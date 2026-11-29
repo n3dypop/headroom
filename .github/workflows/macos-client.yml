@@ -1,5 +1,6 @@
-# Builds the macOS client and checks it shows what the widget shows (the same tests/parity.json as the Windows client), then packs
-# Headroom.app as a release does and checks the bundle, on every push that touches it, on any branch, and on pull requests
+# Builds the macOS client and checks it shows what the widget shows (the same tests/parity.json as the Windows client), draws the
+# macOS widget's pages to images (kept with the run), then packs Headroom.app as a release does and checks the bundle and its
+# widget extension, on every push that touches it, on any branch, and on pull requests
 name: macOS client
 
 on:
@@ -51,6 +52,14 @@ jobs:
         run: swift build --package-path clients/macos -c release
       - name: Test
         run: swift test --package-path clients/macos
+      - name: Widget pages
+        run: swift run --package-path clients/macos -c release WidgetShots "$RUNNER_TEMP/widget-pages" clients/windows/tests/parity.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: widget-pages-${{ matrix.os }}
+          path: ${{ runner.temp }}/widget-pages
+          if-no-files-found: error
+          retention-days: 14
       - name: Package
         run: |
           bash scripts/package-desktop-macos.sh
@@ -59,7 +68,38 @@ jobs:
           app=$(ls -d "$RUNNER_TEMP"/package/*/Headroom.app)
           codesign --verify --deep --strict "$app"
           plist="$app/Contents/Info.plist"
+          plutil -lint "$plist"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = dev.headroom.desktop
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")" = HeadroomBar
           test "$(/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$plist")" = true
           test -x "$app/Contents/MacOS/HeadroomBar"
+          # The widget's extension: where macOS looks for it, what it says it is, the same version as the app
+          appex="$app/Contents/PlugIns/HeadroomWidget.appex"
+          wplist="$appex/Contents/Info.plist"
+          test -x "$appex/Contents/MacOS/HeadroomWidget"
+          plutil -lint "$wplist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$wplist")" = dev.headroom.desktop.widget
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$wplist")" = HeadroomWidget
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$wplist")" = 'XPC!'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$wplist")" = com.apple.widgetkit-extension
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$wplist")" = "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
+          # Its entry point is its own main (WidgetKit's, from @main), and it links WidgetKit
+          nm -gU "$appex/Contents/MacOS/HeadroomWidget" | grep -q ' _main$'
+          otool -L "$appex/Contents/MacOS/HeadroomWidget" | grep -q 'WidgetKit.framework'
+          # Signed with its sandbox and only the read-only exception for the app's folder (no network, nothing else)
+          codesign --verify --strict "$appex"
+          ents="$RUNNER_TEMP/widget-entitlements.plist"
+          codesign -d --entitlements :- "$appex" > "$ents"
+          cat "$ents"
+          plutil -lint "$ents"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$ents")" = true
+          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.temporary-exception.files.home-relative-path.read-only:0' "$ents")" = "/Library/Application Support/Headroom/"
+          if /usr/libexec/PlistBuddy -c 'Print :com.apple.security.temporary-exception.files.home-relative-path.read-only:1' "$ents" 2>/dev/null; then exit 1; fi
+          test "$(/usr/libexec/PlistBuddy -c Print "$ents" | grep -c '^    [a-z]')" = 2
+          # The app itself has no entitlements (it isn't sandboxed)
+          if codesign -d --entitlements :- "$app" 2>/dev/null | grep -q 'com.apple.security'; then exit 1; fi
+          # What LaunchServices and PlugInKit make of it (said only: a runner may not register extensions)
+          lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+          "$lsregister" -f "$app" || true
+          pluginkit -a "$appex" || true
+          pluginkit -m -v -i dev.headroom.desktop.widget || true

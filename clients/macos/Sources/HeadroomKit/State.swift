@@ -143,6 +143,8 @@ public struct State {
     public var waits: [String: Schedule] = [:]
     /** The last view the server gave that could be shown (checked) */
     public var view: View?
+    /** The view as the server sent it (for the widget) */
+    public var body: JSON?
     public var error: String?
     public var fetchedAt: Int64?
 
@@ -158,6 +160,7 @@ public struct State {
     mutating func startOver() {
         generation += 1
         view = nil
+        body = nil
         error = nil
         fetchedAt = nil
     }
@@ -287,12 +290,15 @@ public struct State {
         if newSource { startOver() }
     }
 
-    /** What a read brought, applied to the state of the generation it was started in */
-    public mutating func take(_ result: Result<View?, ReadError>, now: Int64, mono: Int64) {
+    /** What a read brought, applied to the state of the generation it was started in (`body`: the view as the server sent it) */
+    public mutating func take(_ result: Result<View?, ReadError>, now: Int64, mono: Int64, body: JSON? = nil) {
         switch result {
         case .success(let view?):
             // A view older than the one shown (it arrived late, or the server read an earlier copy) is not shown, as on the widget
-            if self.view.map({ view.dataVersion >= $0.dataVersion }) ?? true { self.view = view }
+            if self.view.map({ view.dataVersion >= $0.dataVersion }) ?? true {
+                self.view = view
+                self.body = body
+            }
             error = nil
             fetchedAt = now
             schedule.succeeded(mono)

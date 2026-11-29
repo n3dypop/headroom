@@ -30,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var status: StatusItemController?
     /** Headroom's window, only while it is open */
     private var window: HeadroomWindowController?
+    /** The widget's snapshot */
+    private var feed: WidgetFeed?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One notch per sign-in, decided before anything reads or writes the settings
@@ -51,17 +53,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notifier.onAuthorization = { [weak self] in self?.window?.showNotifyStatus() }
         self.notifier = notifier
         app.onViewRead = { notifier.viewRead(generation: $0, settings: $1, token: $2) }
+        // The widget's snapshot (its first one now: the sample, or nothing set)
+        feed = WidgetFeed()
         app.onChange = { [weak self] in
             self?.notch?.refresh()
             self?.window?.valuesChanged()
             self?.notifier?.settingsChanged()
+            self?.widgetChanged()
         }
         // A change in the settings' Notifications, Placement, Appearance or Behavior: placed and drawn again at once
         app.onPrefs = { [weak self] in
             self?.notch?.applyPrefs()
             self?.window?.prefsChanged()
             self?.notifier?.settingsChanged()
+            self?.widgetChanged()
         }
+        // The Overview's weekly series go to the widget too
+        Weekly.onDone = { [weak self] in self?.widgetChanged() }
+        widgetChanged()
         app.startReading()
         // A click on a notification opens the Overview (one that started the app, now)
         clicks.onOpen = { [weak self] in self?.open(.overview) }
@@ -99,7 +108,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         if status != nil { app.finishSaving() }
         notifier?.finishSaving()
+        feed?.quit()
         finishLoginItem()
+    }
+
+    /** What the app shows may have changed: the widget's snapshot is written when the widget would draw something else */
+    private func widgetChanged() {
+        feed?.update(app)
     }
 
     /** Copy, paste and select all in the settings fields (an app without a Dock icon has no menu bar of its own) */

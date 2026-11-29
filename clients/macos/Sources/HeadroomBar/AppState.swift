@@ -244,7 +244,7 @@ final class AppState {
                     let checked = result.map { sanitizeView($0) }
                     let taken = with { s -> Bool in
                         if s.generation == generation {
-                            s.take(checked, now: nowMs(), mono: monoMs())
+                            s.take(checked, now: nowMs(), mono: monoMs(), body: try? result.get())
                             if case .success(.some) = checked { return true }
                         } else {
                             // Settings changed meanwhile: the result isn't shown, but the server was read, so its 5 minutes count

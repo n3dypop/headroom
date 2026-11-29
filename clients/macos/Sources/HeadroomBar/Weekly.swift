@@ -77,6 +77,8 @@ enum Weekly {
     }
     /** Told when a read is over */
     static var onRead: (() -> Void)?
+    /** Told too, for the app's own use (the window's onRead goes when it closes) */
+    static var onDone: (() -> Void)?
 
     /** Whether the Overview is shown and can be seen (a read under way stops before its next request when it is not) */
     static func setSeen(_ seen: Bool) {
@@ -128,6 +130,7 @@ enum Weekly {
                 }
                 Weekly.waits[base] = wait
                 Weekly.onRead?()
+                Weekly.onDone?()
             }
         }
     }
