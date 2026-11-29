@@ -151,14 +151,19 @@ final class AppState {
         saving.sync {}
     }
 
-    /** Removes the token on the settings queue; `done` gets the error (nil when removed), on the main thread */
-    func removeToken(done: @escaping (SaveError?) -> Void) {
+    /** Removes the token on the settings queue; `done` gets what went wrong, or whether an item stayed in the keychain, on the main
+     * thread */
+    func removeToken(done: @escaping (SaveError?, Removal) -> Void) {
         saving.async { [self] in
             let outcome: SaveError?
+            var removal = Removal.gone
             do {
-                let saved = try State.persistRemoval(settings: with { $0.settings }, keep: keep)
+                let (settings, kept) = with { ($0.settings, $0.keptItems) }
+                let saved = try State.persistRemoval(settings: settings, kept: kept, keep: keep)
+                removal = saved.removal
                 with { s in
                     s.apply(saved)
+                    s.keptItems = saved.kept
                     // The whole file was written: it holds the prefs in use, if they didn't change meanwhile
                     if s.settings.prefs == saved.next.prefs {
                         prefsError = nil
@@ -172,8 +177,9 @@ final class AppState {
                 outcome = SaveError("Couldn't remove the token")
             }
             nudge()
+            let did = removal
             DispatchQueue.main.async {
-                done(outcome)
+                done(outcome, did)
                 self.onChange?()
             }
         }

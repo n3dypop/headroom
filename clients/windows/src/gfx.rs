@@ -85,11 +85,17 @@ pub struct Gfx {
     wic: IWICImagingFactory,
     pub rt: ID2D1DCRenderTarget,
     tabular: IDWriteTypography,
+    /** Drawn by the CPU (no graphics device of its own: lighter for a window drawn now and then) */
+    software: bool,
 }
 
-fn target(d2d: &ID2D1Factory, dpi: f32) -> Result<ID2D1DCRenderTarget> {
+fn target(d2d: &ID2D1Factory, dpi: f32, software: bool) -> Result<ID2D1DCRenderTarget> {
     let props = D2D1_RENDER_TARGET_PROPERTIES {
-        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        r#type: if software {
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE
+        } else {
+            D2D1_RENDER_TARGET_TYPE_DEFAULT
+        },
         pixelFormat: D2D1_PIXEL_FORMAT {
             format: DXGI_FORMAT_B8G8R8A8_UNORM,
             alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
@@ -104,12 +110,21 @@ fn target(d2d: &ID2D1Factory, dpi: f32) -> Result<ID2D1DCRenderTarget> {
 
 impl Gfx {
     pub fn new(dpi: f32) -> Result<Gfx> {
+        Gfx::make(dpi, false)
+    }
+
+    /** Drawn by the CPU (a window that changes now and then: no graphics device of its own) */
+    pub fn software(dpi: f32) -> Result<Gfx> {
+        Gfx::make(dpi, true)
+    }
+
+    fn make(dpi: f32, software: bool) -> Result<Gfx> {
         unsafe {
             let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
             let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let wic: IWICImagingFactory =
                 CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            let rt = target(&d2d, dpi)?;
+            let rt = target(&d2d, dpi, software)?;
             let tabular = dw.CreateTypography()?;
             tabular.AddFontFeature(DWRITE_FONT_FEATURE {
                 nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
@@ -121,13 +136,14 @@ impl Gfx {
                 wic,
                 rt,
                 tabular,
+                software,
             })
         }
     }
 
     /** A new render target (after the old one was lost); bitmaps made on the old one must be made again */
     pub fn renew(&mut self, dpi: f32) -> Result<()> {
-        self.rt = target(&self.d2d, dpi)?;
+        self.rt = target(&self.d2d, dpi, self.software)?;
         Ok(())
     }
 

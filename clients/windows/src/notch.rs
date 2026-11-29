@@ -250,7 +250,7 @@ fn formats(g: &Gfx) -> Result<Formats> {
 }
 
 /** The size an icon of that shape is drawn at in place of a square of side `box_`: the widget's iconBox */
-fn icon_box(aspect: f32, box_: f32) -> (f32, f32) {
+pub fn icon_box(aspect: f32, box_: f32) -> (f32, f32) {
     let ar = if aspect.is_finite() && aspect > 0.0 {
         aspect
     } else {
@@ -264,7 +264,7 @@ fn icon_box(aspect: f32, box_: f32) -> (f32, f32) {
 }
 
 /** A PNG's width / height from its header (1 when it can't be read): the widget's pngAspect */
-fn png_aspect(png: &[u8]) -> f32 {
+pub fn png_aspect(png: &[u8]) -> f32 {
     if png.len() < 24 || !png.starts_with(b"\x89PNG") {
         return 1.0;
     }
@@ -679,6 +679,8 @@ impl Notch {
             model::tray_model(&self.cells, Some(&self.footer.0)),
             model::icon_level(&self.cells),
         );
+        // Headroom's window shows the same values
+        crate::details::changed();
         if self.card.is_some_and(|i| i >= self.cells.len().max(1)) {
             self.card = Some(0);
         }

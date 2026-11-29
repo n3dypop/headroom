@@ -4,6 +4,7 @@
 
 mod art;
 mod demo;
+mod details;
 mod gfx;
 mod glass;
 mod keep;
@@ -63,6 +64,8 @@ struct Inner {
     settings: Settings,
     /** A read token is kept for the server in the settings */
     has_token: bool,
+    /** Removed tokens' entries that couldn't be deleted (never read): Remove token tries them again while the app runs */
+    left: Vec<(String, u64)>,
     /** Moves on with every change of the server, the token or the sample switch: a read started before it isn't taken */
     generation: u64,
     /** When the server in the settings may be read next */
@@ -262,13 +265,25 @@ fn apply_prefs(
     written
 }
 
-pub fn remove_token() -> Result<(), String> {
+/** What Remove token did */
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removed {
+    /** The token is forgotten and its entry deleted */
+    Gone,
+    /** Forgotten, but an entry stayed in the credential store (it couldn't be deleted; it is never read again) */
+    Kept,
+    /** There was no token to remove */
+    Nothing,
+}
+
+/** Forgets the token */
+pub fn remove_token() -> Result<Removed, String> {
     let mut i = inner();
-    apply_remove(&mut i, &OsKeep)?;
+    let left = apply_remove(&mut i, &OsKeep)?;
     drop(i);
     nudge();
     notch::post_state();
-    Ok(())
+    Ok(left)
 }
 
 /** Where the settings and the token are kept: the settings file and the credential store (a stand-in in the tests) */
@@ -382,18 +397,30 @@ fn apply_save(
     Ok(())
 }
 
-/** Forgets the token: the settings stop naming it first, then its entry goes */
-fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<(), String> {
-    let settings = Settings {
-        token_slot: 0,
-        ..i.settings.clone()
-    };
-    keep.write(&settings)?;
-    let _ = keep.delete(&i.settings.url, i.settings.token_slot);
-    i.settings = settings;
-    i.has_token = false;
-    i.start_over();
-    Ok(())
+/** Forgets the token: the settings stop naming it first, then its entry goes (tried twice), and the entries earlier removals left
+ * (while the app ran) are tried again */
+fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<Removed, String> {
+    if i.settings.token_slot == 0 && i.left.is_empty() {
+        return Ok(Removed::Nothing);
+    }
+    let gone = |e: &(String, u64)| keep.delete(&e.0, e.1).is_ok() || keep.delete(&e.0, e.1).is_ok();
+    if i.settings.token_slot != 0 {
+        let settings = Settings {
+            token_slot: 0,
+            ..i.settings.clone()
+        };
+        keep.write(&settings)?;
+        i.left.push((i.settings.url.clone(), i.settings.token_slot));
+        i.settings = settings;
+        i.has_token = false;
+        i.start_over();
+    }
+    i.left.retain(|e| !gone(e));
+    Ok(if i.left.is_empty() {
+        Removed::Gone
+    } else {
+        Removed::Kept
+    })
 }
 
 pub fn quit() {
@@ -524,6 +551,9 @@ fn main() -> windows::core::Result<()> {
         let mut msg = MSG::default();
         // 0 is WM_QUIT, -1 a failure: both end the loop
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if settings::key(&msg) {
+                continue;
+            }
             if let Some(h) = settings::hwnd() {
                 if IsDialogMessageW(h, &msg).as_bool() {
                     continue;
@@ -747,8 +777,19 @@ mod tests {
         let mut i = Inner::default();
         apply_save(&mut i, &keep, A, Some("one".into()), false).unwrap();
         keep.fail_delete.set(true);
-        apply_remove(&mut i, &keep).unwrap();
+        assert_eq!(
+            apply_remove(&mut i, &keep).unwrap(),
+            Removed::Kept,
+            "told that the entry stayed"
+        );
         assert_eq!(used(&i, &keep), (None, None));
+        // Asked again: still there, then gone once it can be deleted
+        assert_eq!(apply_remove(&mut i, &keep).unwrap(), Removed::Kept);
+        keep.fail_delete.set(false);
+        assert_eq!(apply_remove(&mut i, &keep).unwrap(), Removed::Gone);
+        assert_eq!(apply_remove(&mut i, &keep).unwrap(), Removed::Nothing);
+        assert!(keep.entries.borrow().is_empty(), "the entry went");
+        keep.fail_delete.set(true);
         keep.fail_write.set(true);
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap_err();
         assert_eq!(used(&i, &keep), (None, None));
@@ -834,7 +875,11 @@ mod tests {
         // A new token, or the token removed and entered again: no sooner read
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap();
         assert!(!i.schedule.may_read(2));
-        apply_remove(&mut i, &keep).unwrap();
+        assert_eq!(
+            apply_remove(&mut i, &keep).unwrap(),
+            Removed::Gone,
+            "the entry went"
+        );
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap();
         assert!(!i.schedule.may_read(2));
         // Away to B and back to A: A's wait is still there

@@ -1,5 +1,5 @@
 //! The tray icon: its ring shows what is left (the mean over the providers, see ringicon.rs), its tooltip says it per provider;
-//! its menu lists each provider, then Refresh now, Settings… and Quit.
+//! a click opens Headroom's window, and its menu lists each provider, then Open Headroom, Refresh now, Settings… and Quit.
 
 use crate::model::Tray;
 use std::cell::RefCell;
@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const ID_REFRESH: u32 = 100;
 const ID_SETTINGS: u32 = 101;
 const ID_QUIT: u32 = 102;
+const ID_OPEN: u32 = 103;
 /** The provider lines' ids (shown dimmed: they only read out) */
 const ID_LINES: u32 = 200;
 
@@ -160,6 +161,7 @@ fn show_menu(hwnd: HWND) {
         if !lines.is_empty() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         }
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN as usize, w!("Open Headroom"));
         let _ = AppendMenuW(menu, MF_STRING, ID_REFRESH as usize, w!("Refresh now"));
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS as usize, w!("Settings…"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -181,6 +183,7 @@ fn show_menu(hwnd: HWND) {
         let _ = DestroyMenu(menu);
         match cmd.0 as u32 {
             ID_REFRESH => crate::refresh_from_menu(),
+            ID_OPEN => crate::settings::open_overview(),
             ID_SETTINGS => crate::settings::open(),
             ID_QUIT => crate::quit(),
             _ => {}
@@ -191,7 +194,10 @@ fn show_menu(hwnd: HWND) {
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == crate::WM_APP_TRAY {
         let event = (lp.0 & 0xffff) as u32;
-        if event == WM_LBUTTONUP || event == WM_RBUTTONUP {
+        // A click opens Headroom's window, the other button the menu
+        if event == WM_LBUTTONUP {
+            crate::settings::open_overview();
+        } else if event == WM_RBUTTONUP {
             show_menu(hwnd);
         }
         return LRESULT(0);

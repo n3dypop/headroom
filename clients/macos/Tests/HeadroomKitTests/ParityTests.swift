@@ -70,6 +70,8 @@ final class ParityTests: XCTestCase {
                 if let d = diff(toJSON(cells.map(\.json)), s["cells"] ?? .null, "\(at): cells") { XCTFail(d) }
                 let tray = trayModel(cells, footer: nil)
                 if let d = diff(toJSON(["lines": tray.lines, "tooltip": tray.tooltip] as [String: Any]), s["tray"] ?? .null, "\(at): tray") { XCTFail(d) }
+                let details = detailModel(view, now, tz)
+                if let d = diff(toJSON(details.map(\.json)), s["details"] ?? .null, "\(at): details") { XCTFail(d) }
                 checked += 1
             }
         }
@@ -153,5 +155,10 @@ final class ParityTests: XCTestCase {
         XCTAssertEqual(jsRound(0.49999999999999994), 0)
         XCTAssertEqual(jsRound(2.5), 3)
         XCTAssertTrue(parseTimeForTest("not a time", zone: TimeZone(identifier: "UTC")!).isNaN)
+        for (m, text) in [(0.4, "0m"), (45.0, "45m"), (180.0, "3h"), (190.0, "3h 10m"), (2880.0, "2d"), (3120.0, "2d 4h"), (-5.0, "0m")] {
+            XCTAssertEqual(formatDuration(m), text)
+        }
+        XCTAssertTrue(collectorName("laptop") && collectorName("pc-2") && collectorName("0" + String(repeating: "a", count: 31)))
+        XCTAssertFalse(collectorName("") || collectorName("-pc") || collectorName("Laptop") || collectorName("pc_2") || collectorName(String(repeating: "a", count: 33)))
     }
 }

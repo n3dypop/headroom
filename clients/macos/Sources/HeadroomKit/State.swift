@@ -111,8 +111,26 @@ public struct SaveError: Error, Equatable {
     public init(_ text: String) { self.text = text }
 }
 
+/** A removed token's keychain item that couldn't be deleted (no settings name it, so it is never read) */
+public struct KeptItem: Equatable {
+    public let origin: String
+    public let slot: UInt64
+}
+
+/** What Remove token did */
+public enum Removal: Equatable {
+    /** The token is forgotten and its item deleted */
+    case gone
+    /** Forgotten, but an item stayed in the keychain (it couldn't be deleted; it is never read again) */
+    case kept
+    /** There was no token to remove */
+    case nothing
+}
+
 public struct State {
     public var settings = Settings()
+    /** Removed tokens' items that couldn't be deleted: Remove token tries them again while the app runs */
+    public var keptItems: [KeptItem] = []
     /** A read token is kept for the server in the settings */
     public var hasToken = false
     /** Moves on with every change of the server or the token: a read started before it isn't taken */
@@ -167,8 +185,12 @@ public struct State {
     }
 
     /** Forgets the token: persist, then apply */
-    public mutating func removeToken(keep: Keep) throws {
-        apply(try State.persistRemoval(settings: settings, keep: keep))
+    @discardableResult
+    public mutating func removeToken(keep: Keep) throws -> Removal {
+        let saved = try State.persistRemoval(settings: settings, kept: keptItems, keep: keep)
+        apply(saved)
+        keptItems = saved.kept
+        return saved.removal
     }
 
     /** A save written to the keychain and the settings file, to be applied to the state */
@@ -178,6 +200,10 @@ public struct State {
         /** A new token was stored */
         public let newEntry: Bool
         public let hasToken: Bool
+        /** A removal's: the items that couldn't be deleted (the old token's, and ones left before) */
+        public var kept: [KeptItem] = []
+        /** A removal's outcome */
+        public var removal = Removal.gone
     }
 
     /** Writes a save to the keychain and the settings file (no state is touched: this can take its time, outside any lock) */
@@ -224,13 +250,22 @@ public struct State {
         return Saved(old: old, next: next, newEntry: newEntry, hasToken: keep.read(next) != nil)
     }
 
-    /** Writes a removal: the settings stop naming the token first, then its item goes */
-    public static func persistRemoval(settings old: Settings, keep: Keep) throws -> Saved {
+    /** Writes a removal: the settings stop naming the token first, then its item goes (tried twice), and items left by earlier
+     * removals are tried again */
+    public static func persistRemoval(settings old: Settings, kept before: [KeptItem] = [], keep: Keep) throws -> Saved {
         var next = old
         next.tokenSlot = 0
         try keep.write(next)
-        try? keep.delete(origin: old.url, slot: old.tokenSlot)
-        return Saved(old: old, next: next, newEntry: false, hasToken: false)
+        // Each tried twice; an item that stays is never read again (no settings name it)
+        let gone = { (e: KeptItem) in
+            (try? keep.delete(origin: e.origin, slot: e.slot)) != nil || (try? keep.delete(origin: e.origin, slot: e.slot)) != nil
+        }
+        var all = before
+        if old.tokenSlot != 0 { all.append(KeptItem(origin: old.url, slot: old.tokenSlot)) }
+        var saved = Saved(old: old, next: next, newEntry: false, hasToken: false)
+        saved.kept = all.filter { !gone($0) }
+        saved.removal = all.isEmpty ? .nothing : saved.kept.isEmpty ? .gone : .kept
+        return saved
     }
 
     /** Applies a written save to the state (brief: the reader's results meanwhile are kept, and a read started before is not taken
