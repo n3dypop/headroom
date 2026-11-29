@@ -60,6 +60,10 @@ pub struct Prefs {
     pub hide_fullscreen: bool,
     /// The providers whose second icon is used (as on the widget), in the providers' order
     pub alt_icons: Vec<&'static str>,
+    /// Notifications told from the server's events (a limit reached, usable again, 80% of a weekly limit, fetching stopped, ...)
+    pub notify_alerts: bool,
+    /// Notifications at planned times (shortly before a forecast run-out, and when a used-up limit resets)
+    pub notify_reminders: bool,
 }
 
 impl Default for Prefs {
@@ -76,6 +80,8 @@ impl Default for Prefs {
             motion: true,
             hide_fullscreen: true,
             alt_icons: Vec::new(),
+            notify_alerts: true,
+            notify_reminders: true,
         }
     }
 }
@@ -153,6 +159,8 @@ impl Prefs {
             motion: flag("motion", d.motion),
             hide_fullscreen: flag("hide_fullscreen", d.hide_fullscreen),
             alt_icons: providers_in(v.get("alt_icons")),
+            notify_alerts: flag("notify_alerts", d.notify_alerts),
+            notify_reminders: flag("notify_reminders", d.notify_reminders),
         }
     }
 
@@ -172,6 +180,8 @@ impl Prefs {
         v.insert("motion".into(), self.motion.into());
         v.insert("hide_fullscreen".into(), self.hide_fullscreen.into());
         v.insert("alt_icons".into(), self.alt_icons.clone().into());
+        v.insert("notify_alerts".into(), self.notify_alerts.into());
+        v.insert("notify_reminders".into(), self.notify_reminders.into());
     }
 
     /** How much larger than normal the notch is drawn */
@@ -218,7 +228,7 @@ mod tests {
     fn each_key_falls_back_on_its_own() {
         let p = Prefs::from_value(&json!({
             "url": "https://a.example", "display": 3, "position": 140, "size": "huge", "theme": "glass",
-            "glass_backdrop": "yes", "glass_tint": "dark", "open_on": "click", "fold_delay": null, "motion": false
+            "glass_backdrop": "yes", "glass_tint": "dark", "open_on": "click", "fold_delay": null, "motion": false, "notify_alerts": "no", "notify_reminders": false
         }));
         assert_eq!(
             p,
@@ -227,6 +237,7 @@ mod tests {
                 glass_tint: Tint::Dark,
                 open_on: OpenOn::Click,
                 motion: false,
+                notify_reminders: false,
                 ..Prefs::default()
             }
         );
@@ -251,6 +262,8 @@ mod tests {
             motion: false,
             hide_fullscreen: false,
             alt_icons: vec!["claude", "gemini"],
+            notify_alerts: false,
+            notify_reminders: false,
         };
         let mut m = Map::new();
         m.insert("url".into(), "https://a.example".into());

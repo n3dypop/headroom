@@ -99,6 +99,7 @@ final class WeekTests: XCTestCase {
         XCTAssertEqual(weeklyProviders(view), ["codex", "claude", "gemini"])
         XCTAssertEqual(historyURL("https://h.example", "claude"), "https://h.example/v2/history?provider=claude&window=seven_day&hours=170")
         XCTAssertEqual(eventsURL("https://h.example"), "https://h.example/v2/events?after=0")
+        XCTAssertEqual(eventsURL("https://h.example", after: 42), "https://h.example/v2/events?after=42")
         XCTAssertEqual(viewURL("https://h.example", "Asia/Tokyo"), "https://h.example/v2/view?tz=Asia%2FTokyo")
         // A malformed boundary leaves the view without them
         var body = demoBody(1_794_800_000_000)

@@ -238,6 +238,15 @@ final class PrefsTests: XCTestCase {
         XCTAssertEqual(try written(Settings())["alt_icons"], .array([]))
     }
 
+    func testTheNotificationSwitchesAreOnUnlessTurnedOff() throws {
+        XCTAssertTrue(Prefs().notifyAlerts && Prefs().notifyReminders)
+        let s = try decode(#"{"url":"https://a.example","notify_alerts":false,"notify_reminders":"no"}"#)
+        XCTAssertFalse(s.prefs.notifyAlerts)
+        XCTAssertTrue(s.prefs.notifyReminders, "a value of the wrong type is the default")
+        XCTAssertEqual(try written(s)["notify_alerts"], .bool(false))
+        XCTAssertEqual(try written(s)["notify_reminders"], .bool(true))
+    }
+
     func testAnIconFileIsASmallPNG() {
         let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         XCTAssertTrue(usableIcon(png))

@@ -17,6 +17,15 @@ private func takeTheLock() -> Bool {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var app = AppState()
+    /** The notifications (made once the app has its state) */
+    private var notifier: Notifier?
+    /** Clicks on them (from before the app has finished launching) */
+    private let clicks = NotificationClicks()
+
+    /** The notification center's delegate first, so a click that started the app is handled */
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        clicks.install()
+    }
     private var notch: NotchController?
     private var status: StatusItemController?
     /** Headroom's window, only while it is open */
@@ -37,16 +46,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let notch = NotchController(app: app, pinned: ProcessInfo.processInfo.environment["HEADROOM_DESKTOP_OPEN"] != nil)
         notch.onTray = { status.set($0, left: $1) }
         self.notch = notch
+        // Before reading starts
+        let notifier = Notifier(app: app)
+        notifier.onAuthorization = { [weak self] in self?.window?.showNotifyStatus() }
+        self.notifier = notifier
+        app.onViewRead = { notifier.viewRead(generation: $0, settings: $1, token: $2) }
         app.onChange = { [weak self] in
             self?.notch?.refresh()
             self?.window?.valuesChanged()
+            self?.notifier?.settingsChanged()
         }
-        // A change in the settings' Placement, Appearance or Behavior: placed and drawn again at once
+        // A change in the settings' Notifications, Placement, Appearance or Behavior: placed and drawn again at once
         app.onPrefs = { [weak self] in
             self?.notch?.applyPrefs()
             self?.window?.prefsChanged()
+            self?.notifier?.settingsChanged()
         }
         app.startReading()
+        // A click on a notification opens the Overview (one that started the app, now)
+        clicks.onOpen = { [weak self] in self?.open(.overview) }
         // A login item from an earlier version gets the restart after a crash (a small file, read and written before Settings can
         // change it)
         LoginItem.update()
@@ -64,7 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.show(page)
             return
         }
-        let w = HeadroomWindowController(app: app)
+        guard let notifier else { return }
+        let w = HeadroomWindowController(app: app, notifier: notifier)
         // The icons the window reads when it opens (both sets), for the notch too
         w.onIcons = { [weak self] in self?.notch?.setIcons($0) }
         w.onClosed = { [weak self, weak w] in
@@ -76,9 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /** Quitting waits for the settings queue: a change shown as set is in the file when the app ends (only once the app has its state;
-     * a second copy that quits at once never made one). The login item's writes too */
+     * a second copy that quits at once never made one). The login item's and the notifications' writes too */
     func applicationWillTerminate(_ notification: Notification) {
         if status != nil { app.finishSaving() }
+        notifier?.finishSaving()
         finishLoginItem()
     }
 

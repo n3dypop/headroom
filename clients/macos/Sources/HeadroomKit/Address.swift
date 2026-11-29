@@ -47,9 +47,9 @@ public func viewURL(_ base: String, _ tz: String) -> String {
     "\(base)/v2/view?tz=\(queryValue(tz))"
 }
 
-/** The events' URL: every event the server keeps */
-public func eventsURL(_ base: String) -> String {
-    "\(base)/v2/events?after=0"
+/** The events' URL: those after an event number (0: every event the server keeps) */
+public func eventsURL(_ base: String, after: UInt64 = 0) -> String {
+    "\(base)/v2/events?after=\(after)"
 }
 
 /** A provider's weekly series' URL: its weekly limit over the span the chart draws */

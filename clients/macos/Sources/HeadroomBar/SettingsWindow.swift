@@ -1,11 +1,13 @@
-// Headroom's window: a sidebar with the Overview (Overview.swift: every limit and its facts) and the settings, in four sections:
-// Connection (the server, the read token, to the keychain only, and the sample switch, saved with Save), Placement, Appearance and
-// Behavior (each change takes effect and is saved at once), with a status line at the bottom. Light or dark as the theme says;
-// never larger than the screen's usable area (a section scrolls when the window is shorter than it). Made when it is opened and
-// let go when it is closed: nothing of it is kept, and nothing of it runs, while it is closed.
+// Headroom's window: a sidebar with the Overview (Overview.swift: every limit and its facts) and the settings, in five sections:
+// Notifications (limit alerts and time reminders), Connection (the server, the read token, to the keychain only, and the sample
+// switch, saved with Save), Placement, Appearance and Behavior (each change, but Connection's, takes effect and is saved at once),
+// with a status line at the bottom. Light or dark as the theme says; never larger than the screen's usable area (a section scrolls
+// when the window is shorter than it). Made when it is opened and let go when it is closed: nothing of it is kept, and nothing of
+// it runs, while it is closed.
 
 import AppKit
 import HeadroomKit
+import UserNotifications
 
 /** Laid out from the top, as the Windows client's window is */
 private final class FlippedView: NSView {
@@ -39,13 +41,14 @@ func finishLoginItem() {
 
 /** The window's pages: the Overview, then the settings' sections */
 enum Page: Int, CaseIterable {
-    case overview, connection, placement, appearance, behavior
+    case overview, notifications, connection, placement, appearance, behavior
 }
 
 /** The sidebar's rows: name and page (nil: the heading over the settings' sections) */
 private let NAV: [(String, Page?)] = [
     ("Overview", .overview),
     ("Settings", nil),
+    ("Notifications", .notifications),
     ("Connection", .connection),
     ("Placement", .placement),
     ("Appearance", .appearance),
@@ -168,6 +171,11 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     var onIcons: ((ProviderIcons) -> Void)?
     /** Told once the window has closed (it is let go then) */
     var onClosed: (() -> Void)?
+    // Notifications
+    private let alertsBox = NSButton(checkboxWithTitle: "Limit alerts", target: nil, action: nil)
+    private let remindersBox = NSButton(checkboxWithTitle: "Time reminders", target: nil, action: nil)
+    private let notifyNote = NSTextField(wrappingLabelWithString: "")
+    private let openNotifySettings = NSButton(title: "Open Notification Settings…", target: nil, action: nil)
     // Behavior
     private let openPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let foldPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -180,8 +188,11 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     private let close = NSButton(title: "Close", target: nil, action: nil)
     private var screensWatch: Any?
 
-    init(app: AppState) {
+    private let notifier: Notifier
+
+    init(app: AppState, notifier: Notifier) {
         self.app = app
+        self.notifier = notifier
         super.init()
     }
 
@@ -259,6 +270,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
             scroll?.isHidden = true
             if focus && to == .connection { window?.makeFirstResponder(url) }
         }
+        if to == .notifications { showNotifyStatus() }
         setTicker()
         readWeekly()
     }
@@ -520,6 +532,28 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         iconsBox.contentView = FlippedView(frame: NSRect(x: 0, y: 0, width: cw - 20, height: 84))
         put(appearance, iconsBox, x, 244, cw, 112)
 
+        // Notifications: each switch takes effect and is saved at once
+        alertsBox.target = self
+        alertsBox.action = #selector(alertsToggled)
+        remindersBox.target = self
+        remindersBox.action = #selector(remindersToggled)
+        openNotifySettings.target = self
+        openNotifySettings.action = #selector(openNotifySettingsClicked)
+        openNotifySettings.isHidden = true
+        notifyNote.font = .systemFont(ofSize: 11)
+        notifyNote.textColor = .secondaryLabelColor
+        let notifications = newPage(.notifications)
+        let alertsText = "A limit reached, usable again after it, 80% of a weekly or monthly limit, the PCs' values stopping or updating "
+            + "again, and a sign-in or safety stop on a PC. Read with the view, so up to 5 minutes late."
+        let remindersText = "About 15 minutes before a limit is forecast to run out, and when a used-up limit resets. While they are off, "
+            + "limit alerts also tell when a limit is about to run out."
+        put(notifications, alertsBox, x, 16, cw, 22)
+        put(notifications, hint(alertsText), x, 40, cw, 44)
+        put(notifications, remindersBox, x, 96, cw, 22)
+        put(notifications, hint(remindersText), x, 120, cw, 44)
+        put(notifications, notifyNote, x, 176, cw, 46)
+        put(notifications, openNotifySettings, x, 228, 230, 28)
+
         // Behavior
         fill(openPopup, OPENS, #selector(openChosen))
         fill(foldPopup, FOLDS, #selector(foldChosen))
@@ -583,6 +617,11 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         openPopup.selectItem(at: optionIndex(OPENS, prefs.openOn))
         foldPopup.selectItem(at: optionIndex(FOLDS, prefs.foldDelay))
         hideFullscreen.state = prefs.hideFullscreen ? .on : .off
+        alertsBox.state = prefs.notifyAlerts ? .on : .off
+        remindersBox.state = prefs.notifyReminders ? .on : .off
+        alertsBox.isEnabled = Notifier.available
+        remindersBox.isEnabled = Notifier.available
+        showNotifyStatus()
         icons = ProviderIcons.load()
         fillIcons(icons, prefs)
         onIcons?(icons)
@@ -722,6 +761,47 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         change { $0.foldDelay = v }
     }
 
+    @objc private func alertsToggled() {
+        let on = alertsBox.state == .on
+        change { $0.notifyAlerts = on }
+        if on { notifier.askOnce() }
+    }
+
+    @objc private func remindersToggled() {
+        let on = remindersBox.state == .on
+        change { $0.notifyReminders = on }
+        if on { notifier.askOnce() }
+    }
+
+    /** What the system lets Headroom do: a note under the switches, and the button to System Settings when it doesn't */
+    func showNotifyStatus() {
+        guard Notifier.available else {
+            notifyNote.stringValue = "Notifications need Headroom.app: this copy runs without it (built with swift build), so it sends none."
+            openNotifySettings.isHidden = true
+            return
+        }
+        Notifier.authorization { [weak self] status in
+            guard let self else { return }
+            let live = self.app.with { $0.mode == .live }
+            let note: String
+            switch status {
+            case .denied?:
+                note = "macOS has notifications from Headroom turned off. Allow them in System Settings > Notifications > Headroom."
+            case .notDetermined?:
+                note = "macOS asks whether Headroom may send notifications once it reads a server with a switch on."
+            default:
+                note = "Shown as macOS shows Headroom's notifications (System Settings > Notifications > Headroom), grouped by provider. "
+                    + "A click opens the Overview."
+            }
+            self.notifyNote.stringValue = live ? note : note + " Only while Headroom reads a server (not with the sample)."
+            self.openNotifySettings.isHidden = status != .denied
+        }
+    }
+
+    @objc private func openNotifySettingsClicked() {
+        Notifier.openSystemSettings()
+    }
+
     @objc private func hideToggled() {
         let on = hideFullscreen.state == .on
         change { $0.hideFullscreen = on }
@@ -816,6 +896,11 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
 
     func windowDidDeminiaturize(_ notification: Notification) {
         visibilityChanged()
+    }
+
+    /** Back to the window: the system's answer may have changed meanwhile (System Settings) */
+    func windowDidBecomeKey(_ notification: Notification) {
+        if page == .notifications { showNotifyStatus() }
     }
 
     /** Moved to another screen: kept within it */

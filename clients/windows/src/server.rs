@@ -225,9 +225,14 @@ pub fn read_view(base: &str, token: &str, tz: &str) -> Result<serde_json::Value,
     read_json(base, &view_url(base, tz), token)
 }
 
-/// Read the events after none (the server keeps the last 8 days'): JSON, checked by week.rs as the widget does
-pub fn read_events(base: &str, token: &str) -> Result<serde_json::Value, ReadError> {
-    read_json(base, &format!("{base}/v2/events?after=0"), token)
+/// Read the events after a sequence number (0 for all the server keeps, the last 8 days'): JSON, checked by week.rs as the widget
+/// does
+pub fn read_events(base: &str, token: &str, after: u64) -> Result<serde_json::Value, ReadError> {
+    // The server takes up to 15 digits
+    if after > 999_999_999_999_999 {
+        return Err(ReadError::NotSetUp);
+    }
+    read_json(base, &format!("{base}/v2/events?after={after}"), token)
 }
 
 /// Read a provider's weekly series (the weekly limit's, 7 days and 2 hours): JSON, checked by week.rs as the widget does

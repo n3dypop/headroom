@@ -528,8 +528,18 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      800×600 one, or a high custom scale) the right end of the settings, such as the screen list's arrow and the end of the
      position slider, is past the screen's edge.
    - On a screen less than 300 px high (after scaling), the card points to the tray menu instead of listing the limits that don't fit.
-5. **Settings** (**Settings…** in the tray menu, or the pages under **Settings** in Headroom's window) has four sections. Only
+5. **Settings** (**Settings…** in the tray menu, or the pages under **Settings** in Headroom's window) has five sections. Only
    **Connection** needs **Save**; the others take each change at once.
+   - **Notifications:** two switches, both on by default, for what the widget tells too. They work only while Headroom reads your
+     server (not with the sample data).
+     - **Limit alerts:** a limit reached, usable again after it, 80% of a weekly or monthly limit, the PCs' values stopping or
+       updating again, and a sign-in, safety stop or access denial on a PC. With time reminders off, they also warn when a limit is
+       about to run out. They are read with the values, so they can be up to 5 minutes late, and anything from before you connected
+       is not told.
+     - **Time reminders:** 15 minutes before a limit is forecast to run out, and when a used-up limit resets.
+     - They show as the tray icon's notifications, one at a time; Windows' own notification settings (and Do not disturb) decide how
+       they appear, and a click on one opens the Overview. What was told is kept in `%APPDATA%\Headroom\notify.json` (never the
+       token); a new server or token starts afresh.
    - **Connection:** the Worker URL, the read token, and the sample data.
    - **Placement:** the screen (automatic is the one furthest right), the position along the edge, and the size.
    - **Appearance:** the theme (as Windows' apps are, dark, light, or **Liquid Glass**) and the animations. Liquid Glass blurs and
@@ -547,7 +557,7 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
    again when you open **Settings**. As on the widget, **Settings › Appearance › Icons** switches each provider to its second icon.
    Without any icons the rings show letters.
 7. **Remove it:** in **Settings**, turn off starting at sign-in and choose **Remove token** (or remove the `headroom-desktop`
-   entries in Credential Manager), then choose **Quit Headroom** and delete `%APPDATA%\Headroom\` (the settings and the icons). If you put a
+   entries in Credential Manager), then choose **Quit Headroom** and delete `%APPDATA%\Headroom\` (the settings, what the notifications told, and the icons). If you put a
    shortcut in `shell:startup` before, delete it too. Remove its line from `TOKENS` on the server as well.
 
 ## 7. macOS desktop client (preview)
@@ -574,24 +584,32 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
      tar -xzf "$F"
      cd "headroom-desktop-$V-macos-arm64"
      ```
-   - **Build it** (with Xcode or the Xcode Command Line Tools):
+   - **Build it** (with Xcode or the Xcode Command Line Tools). This makes the same package as the download, with `Headroom.app` in
+     it, under `dist/`:
 
      ```bash
-     swift build -c release --package-path clients/macos
+     scripts/package-desktop-macos.sh
      ```
+
+     A copy built with `swift build` alone has no app bundle, so it runs but can't send notifications.
 2. **Create a read token for the Mac** as in section 6, step 2 (for example `node packages/worker/scripts/new-token.ts read mac-view`),
    and add its line to `TOKENS`.
-3. **Run** `./HeadroomBar` in the package's folder (or `clients/macos/.build/release/HeadroomBar`). It has no Dock icon. The first time, **Settings** opens: enter the Worker URL
+3. **Run** it: move `Headroom.app` from the package's folder to `/Applications` (or `~/Applications`) and run
+   `open /Applications/Headroom.app`. It has no Dock icon. The first time, **Settings** opens: enter the Worker URL
    and the read token, and choose **Save**. The token is kept in your login keychain (as `headroom-desktop`), for that server only.
    To look around first, choose **Show sample data instead of the server**. Started from a terminal, it goes on in the background
    (the terminal gets its prompt back, and closing it doesn't end Headroom); quit it from its menu bar item. To keep it in the
-   terminal instead (its messages show there), run `./HeadroomBar --foreground`.
+   terminal instead (its messages show there), run `Headroom.app/Contents/MacOS/HeadroomBar --foreground`. If **Start Headroom when
+   you log in** was on for an earlier copy (a bare `HeadroomBar`), turn it on again in **Behavior** so it starts the app.
 4. **Use it** as on Windows (section 6, step 4): the nub at the right edge opens the notch, a ring shows its card, a click reads the
    server (at most once every 5 minutes), the menu bar item's ring shows what is left on average, as the tray icon does, and
    its menu lists each provider with **Open Headroom**, **Refresh now**, **Settings…** and **Quit Headroom**. On a trackpad, the
    card's rows scroll when they don't fit. **Open Headroom** opens the same window as on Windows (its pages in a list on the left;
    **Ctrl+Tab**, or **Cmd+]** and **Cmd+[**, move between them).
-5. **Settings** has the same four sections as on Windows (section 6, step 5). On macOS 26 and later, **Liquid Glass** is the system's
+5. **Settings** has the same five sections as on Windows (section 6, step 5). **Notifications** are macOS notifications: the first
+   time, macOS asks whether Headroom may send them; if they are turned off there, the page says so and opens System Settings ›
+   Notifications › Headroom. They are grouped by provider, a click opens the Overview, and what was told is kept in
+   `~/Library/Application Support/Headroom/notify.json`. On macOS 26 and later, **Liquid Glass** is the system's
    own glass (on earlier versions, its translucent material), so nothing is read from the screen; **Start Headroom when you log in**
    adds a `com.headroom.desktop.plist` to `~/Library/LaunchAgents/`, used from the next login. Started that way, it is kept
    running: if it ends abnormally, macOS starts it again (at most once a minute). **Quit Headroom** ends it for the session.
@@ -600,5 +618,5 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
    when you open **Settings**, where **Appearance › Icons** switches each provider to its second icon. Without them the rings show
    letters.
 7. **Remove it:** in **Settings**, turn off starting at login and choose **Remove token** (or delete the `headroom-desktop` items in
-   Keychain Access), then choose **Quit Headroom** and delete `~/Library/Application Support/Headroom/`. Remove its line from `TOKENS` on the server too.
+   Keychain Access), then choose **Quit Headroom** and delete `Headroom.app` and `~/Library/Application Support/Headroom/`. Remove its line from `TOKENS` on the server too.
 

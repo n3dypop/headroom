@@ -119,7 +119,7 @@ fn fetch(url: &str, token: &str, view: &View, open: &dyn Fn() -> bool) -> Result
         return Err(ReadError::NotSetUp);
     }
     // Only the last 30 are shown
-    let events = week::sanitize_events(&crate::server::read_events(url, token)?)
+    let events = week::sanitize_events(&crate::server::read_events(url, token, 0)?)
         .map(|e| {
             let from = e.events.len().saturating_sub(30);
             e.events[from..].to_vec()

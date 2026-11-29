@@ -475,7 +475,7 @@ private func recentSettledAt(_ w: Window) -> Double? {
 
 /** A provider's overall 5-hour limit can't be used while its overall weekly limit is used up: until the weekly one resets, the 5-hour
  * one is shown used up too, resetting when the weekly one does. nil: the limit as it is */
-private func heldByWeekly(_ w: Window, _ p: Provider?, _ now: Double) -> Window? {
+func heldByWeekly(_ w: Window, _ p: Provider?, _ now: Double) -> Window? {
     guard let p, w.id == "five_hour", (w.scope ?? "").isEmpty, p.mainWindowIds.contains("five_hour"), p.mainWindowIds.contains("seven_day"),
           let weekly = p.window("seven_day"), (weekly.scope ?? "").isEmpty, weekly.usedPercent >= 100 else { return nil }
     let reset = parseTime(weekly.resetsAt)
@@ -487,7 +487,7 @@ private func heldByWeekly(_ w: Window, _ p: Provider?, _ now: Double) -> Window?
 }
 
 /** A limit at draw time; with its provider, a 5-hour limit held by a used-up weekly one is shown used up (heldByWeekly) */
-private func atDisplayTime(_ raw: Window, _ now: Double, _ p: Provider? = nil) -> Shown {
+func atDisplayTime(_ raw: Window, _ now: Double, _ p: Provider? = nil) -> Shown {
     let w = heldByWeekly(raw, p, now) ?? raw
     let reset = parseTime(w.resetsAt)
     let passed = reset.isFinite && reset <= now
@@ -631,7 +631,7 @@ private func freshnessOf(_ view: View, _ provider: String, _ now: Double) -> Str
 
 // MARK: - Bars and forecasts
 
-private struct Projection {
+struct Projection {
     var consume: Double
     var runsOut: Bool
     var at: Double?
@@ -650,7 +650,7 @@ func paceOf(_ w: Window) -> Double? {
 }
 
 /** Of the remaining part, what will likely be used before the reset; or that it runs out first, and when */
-private func projectionOf(_ s: Shown, _ now: Double) -> Projection? {
+func projectionOf(_ s: Shown, _ now: Double) -> Projection? {
     let w = s.w
     if s.resetPassed || w.usedPercent >= 100 || !(w.confidence == "high" || w.confidence == "medium") { return nil }
     let remaining = Swift.max(0, 100 - w.usedPercent)
@@ -707,7 +707,7 @@ private struct TimeShort {
 }
 
 /** "18:10" within 24 hours, "Fri 18:10" beyond */
-private func clockText(_ date: Double, _ now: Double) -> String {
+func clockText(_ date: Double, _ now: Double) -> String {
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = displayZone
     let d = Date(timeIntervalSince1970: (date / 1000).rounded(.down))
@@ -782,7 +782,7 @@ private func remainingText(_ s: Shown) -> String {
 }
 
 /** The length of a limit: 5h, Weekly, Monthly, 90m, ...; an unknown one by its label when that is one plain word */
-private func windowName(_ w: Window) -> String {
+func windowName(_ w: Window) -> String {
     windowNameOf(w.id, w.label)
 }
 
@@ -997,7 +997,7 @@ private func truthy(_ s: String?) -> Bool {
 }
 
 /** The reset time, when it is still ahead */
-private func resetDate(_ s: Shown, _ now: Double) -> Double? {
+func resetDate(_ s: Shown, _ now: Double) -> Double? {
     if !truthy(s.w.resetsAt) || s.resetPassed { return nil }
     let t = parseTime(s.w.resetsAt)
     return t.isFinite && t > now ? t : nil

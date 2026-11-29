@@ -74,9 +74,9 @@ func readView(base: String, token: String, tz: String) -> Result<JSON, ReadError
     readObject(base: base, viewURL(base, tz), token: token)
 }
 
-/** Reads the events (off the main thread; it waits for the answer) */
-func readEvents(base: String, token: String) -> Result<JSON, ReadError> {
-    readObject(base: base, eventsURL(base), token: token)
+/** Reads the events after an event number (off the main thread; it waits for the answer) */
+func readEvents(base: String, token: String, after: UInt64 = 0) -> Result<JSON, ReadError> {
+    readObject(base: base, eventsURL(base, after: after), token: token)
 }
 
 /** Reads a provider's weekly series (off the main thread; it waits for the answer) */
