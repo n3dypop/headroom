@@ -549,11 +549,41 @@ public struct NotifyState: Equatable {
         self.key = key
     }
 
+    /** The key of a server's origin and its token's keychain slot */
+    public static func key(url: String, tokenSlot: UInt64) -> String {
+        "\(url)#\(tokenSlot)"
+    }
+
+    /** The server a key names (its origin, before the slot) */
+    static func server(of key: String) -> String {
+        key.lastIndex(of: "#").map { String(key[..<$0]) } ?? key
+    }
+
+    /** For other settings: a fresh state (the cursor unset, nothing planned). A new token for the same server keeps what was shown
+     * (the reminders fired, the cycles and the events told), so nothing is shown twice in its cycle; another server starts afresh */
+    public mutating func use(_ key: String) {
+        if self.key == key { return }
+        var next = NotifyState(key: key)
+        if !self.key.isEmpty && NotifyState.server(of: self.key) == NotifyState.server(of: key) {
+            next.reminders = reminders.filter(\.fired)
+            next.told = told
+            next.delivered = delivered
+        }
+        self = next
+    }
+
+    /** A short mark of the server the state is for, in the identifiers of its notifications (another server's event of the same
+     * number never takes the place of one shown) */
+    public var mark: String {
+        String(accountMark(NotifyState.server(of: key)).prefix(8))
+    }
+
     /** From the file: what can't be read is left at its default */
     public init(json: JSON?) {
         guard let o = json?.object else { return }
         key = o["key"]?.string ?? ""
-        cursor = o["cursor"]?.number.flatMap { $0 >= 0 && $0.rounded(.towardZero) == $0 ? $0 : nil }
+        // A whole number an event number can be (never one past what a UInt64 or a double holds exactly)
+        cursor = o["cursor"]?.number.flatMap { $0 >= 0 && $0 <= 9_007_199_254_740_991 && $0.rounded(.towardZero) == $0 ? $0 : nil }
         told = Told(json: o["told"])
         reminders = (o["reminders"]?.array ?? []).compactMap(ReminderRecord.init(json:))
         delivered = (o["delivered"]?.array ?? []).compactMap(\.number)
@@ -606,9 +636,11 @@ public struct NotifyState: Equatable {
                                       body: item.body))
         }
         for (i, r) in reminders.enumerated() where !used.contains(i) {
-            // One fired stays as a record; one due within the last REMINDER_WAIT_MS stays to be shown (a reset reminder leaves the plan
-            // at its own time)
-            if r.fired ? r.fireAt > now - NOTIFY_KEEP_MS : r.fireAt <= now && r.fireAt > now - REMINDER_WAIT_MS { out.append(r) }
+            // One fired stays as a record; a reset reminder due within the last REMINDER_WAIT_MS stays to be shown (it leaves the plan at
+            // its own time); a run-out reminder the plan dropped goes (its forecast eased)
+            if r.fired ? r.fireAt > now - NOTIFY_KEEP_MS : r.kind == "back" && r.fireAt <= now && now - r.fireAt <= REMINDER_WAIT_MS {
+                out.append(r)
+            }
         }
         // The latest to ring first: every one planned, then those fired
         if out.count > KEPT_REMINDERS {
@@ -632,8 +664,16 @@ public struct NotifyState: Equatable {
         return item.map { ($0.title, $0.body) } ?? (r.title, r.body)
     }
 
-    /** The planned reminders due now, marked fired (each is shown once) */
+    /** Drops the planned reminders more than REMINDER_WAIT_MS past their time (unshown, so not recorded as fired: a Mac asleep through
+     * a run-out never says "~15 min left" hours later), and the fired ones kept long enough. Those still to come stay as they are */
+    public mutating func prune(now: Double) {
+        reminders = reminders.filter { $0.fired ? $0.fireAt > now - NOTIFY_KEEP_MS : now - $0.fireAt <= REMINDER_WAIT_MS }
+    }
+
+    /** The planned reminders due now (at most REMINDER_WAIT_MS past their time), marked fired (each is shown once); those overdue
+     * longer are dropped unshown */
     public mutating func fireDue(now: Double) -> [ReminderRecord] {
+        prune(now: now)
         var due: [ReminderRecord] = []
         for i in reminders.indices where !reminders[i].fired && reminders[i].fireAt <= now {
             reminders[i].fired = true

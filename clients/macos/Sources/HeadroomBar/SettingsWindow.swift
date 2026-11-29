@@ -898,12 +898,12 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         visibilityChanged()
     }
 
-    /** Moved to another screen: kept within it */
     /** Back to the window: the system's answer may have changed meanwhile (System Settings) */
     func windowDidBecomeKey(_ notification: Notification) {
         if page == .notifications { showNotifyStatus() }
     }
 
+    /** Moved to another screen: kept within it */
     func windowDidChangeScreen(_ notification: Notification) {
         fit()
     }

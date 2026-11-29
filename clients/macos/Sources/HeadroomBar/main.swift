@@ -19,6 +19,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var app = AppState()
     /** The notifications (made once the app has its state) */
     private var notifier: Notifier?
+    /** Clicks on them (from before the app has finished launching) */
+    private let clicks = NotificationClicks()
+
+    /** The notification center's delegate first, so a click that started the app is handled */
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        clicks.install()
+    }
     private var notch: NotchController?
     private var status: StatusItemController?
     /** Headroom's window, only while it is open */
@@ -39,9 +46,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let notch = NotchController(app: app, pinned: ProcessInfo.processInfo.environment["HEADROOM_DESKTOP_OPEN"] != nil)
         notch.onTray = { status.set($0, left: $1) }
         self.notch = notch
-        // Before reading starts (a click on a notification that started the app is handled too)
+        // Before reading starts
         let notifier = Notifier(app: app)
-        notifier.onOpen = { [weak self] in self?.open(.overview) }
         notifier.onAuthorization = { [weak self] in self?.window?.showNotifyStatus() }
         self.notifier = notifier
         app.onViewRead = { notifier.viewRead(generation: $0, settings: $1, token: $2) }
@@ -57,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.notifier?.settingsChanged()
         }
         app.startReading()
+        // A click on a notification opens the Overview (one that started the app, now)
+        clicks.onOpen = { [weak self] in self?.open(.overview) }
         // A login item from an earlier version gets the restart after a crash (a small file, read and written before Settings can
         // change it)
         LoginItem.update()

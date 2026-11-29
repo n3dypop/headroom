@@ -223,6 +223,65 @@ final class NotifyTests: XCTestCase {
         XCTAssertEqual(late.reminders, [])
     }
 
+    func testAReminderLongOverdueGoesUnshown() {
+        let t = 1_794_834_300_000.0
+        let runout = PlannedReminder(kind: "runout", provider: "claude", windowId: "five_hour", cycle: t + 3_600_000, fireAt: t, boundary: "#0",
+                                     title: "Claude · 5h limit", body: "⚠︎ ~15 min left (runs out 23:15)")
+        var s = NotifyState(key: "k")
+        s.plan([runout], now: t - 1000, gen: generationMark(4))
+        // Asleep through it (the timer, or no view yet): not shown, and not recorded as fired
+        XCTAssertEqual(s.fireDue(now: t + 11 * 60_000), [])
+        XCTAssertEqual(s.reminders, [])
+        // Within REMINDER_WAIT_MS it is shown
+        var due = NotifyState(key: "k")
+        due.plan([runout], now: t - 1000, gen: generationMark(4))
+        XCTAssertEqual(due.fireDue(now: t + 10 * 60_000).count, 1)
+        // A run-out reminder the plan dropped goes, even just due (its forecast eased)
+        var eased = NotifyState(key: "k")
+        eased.plan([runout], now: t - 1000, gen: generationMark(4))
+        eased.plan([], now: t + 1000, gen: generationMark(4))
+        XCTAssertEqual(eased.reminders, [])
+        // Without a view (no plan), those to come stay as they are
+        var waiting = NotifyState(key: "k")
+        waiting.plan([runout], now: t - 1000, gen: generationMark(4))
+        waiting.prune(now: t - 500)
+        XCTAssertEqual(waiting.planned.count, 1)
+        XCTAssertEqual(waiting.fireDue(now: t - 500), [])
+    }
+
+    func testANewTokenKeepsWhatWasShownAndAnotherServerStartsAfresh() {
+        let t = 1_794_834_300_000.0
+        let a1 = NotifyState.key(url: "https://a.example", tokenSlot: 1)
+        let a2 = NotifyState.key(url: "https://a.example", tokenSlot: 2)
+        var s = NotifyState(key: a1)
+        s.cursor = 40
+        s.delivered = [39, 40]
+        s.told = Told(limits: [ToldMark(list: "limits", key: "claude.five_hour.x", at: t, eventAt: t, boundary: "#0", until: t + NOTIFY_KEEP_MS)])
+        s.reminders = [
+            ReminderRecord(id: "fired", kind: "back", provider: "claude", windowId: "five_hour", cycle: t, fireAt: t, boundary: "#0", fired: true),
+            ReminderRecord(id: "planned", kind: "runout", provider: "codex", windowId: "seven_day", cycle: t + 9e6, fireAt: t + 1e6, boundary: "#0"),
+        ]
+        let mark = s.mark
+        s.use(a1)
+        XCTAssertEqual(s.cursor, 40, "the same settings stay as they are")
+        s.use(a2)
+        XCTAssertNil(s.cursor)
+        XCTAssertEqual(s.reminders.map(\.id), ["fired"])
+        XCTAssertEqual(s.told.limits.count, 1)
+        XCTAssertEqual(s.delivered, [39, 40])
+        XCTAssertEqual(s.mark, mark, "the same server's notifications")
+        s.use(NotifyState.key(url: "https://b.example", tokenSlot: 2))
+        XCTAssertEqual(s, NotifyState(key: "https://b.example#2"))
+        XCTAssertNotEqual(s.mark, mark)
+    }
+
+    func testACursorBeyondAnEventNumberIsNotRead() {
+        XCTAssertNil(NotifyState(json: JSON.parse(#"{"key":"k","cursor":1e30}"#)).cursor)
+        XCTAssertNil(NotifyState(json: JSON.parse(#"{"key":"k","cursor":-1}"#)).cursor)
+        XCTAssertNil(NotifyState(json: JSON.parse(#"{"key":"k","cursor":1.5}"#)).cursor)
+        XCTAssertEqual(NotifyState(json: JSON.parse(#"{"key":"k","cursor":9007199254740991}"#)).cursor, 9_007_199_254_740_991)
+    }
+
     func testAReminderSaysTheMinutesLeftWhenShown() {
         let now = 1_794_834_300_000.0
         let s = NotifyState(key: "k")
