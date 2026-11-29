@@ -79,8 +79,9 @@ pub fn want(hwnd: HWND, view: &Arc<View>) {
                 match result {
                     Ok(read) => {
                         wait.schedule.succeeded(now);
-                        // Kept only for the settings still in use
-                        if current == Some(generation) {
+                        // Kept only for the settings still in use, and never over a read for newer settings
+                        let newer = st.got.as_ref().is_some_and(|(g, _)| *g > generation);
+                        if current == Some(generation) && !newer {
                             st.got = Some((generation, read));
                         }
                     }
@@ -151,6 +152,15 @@ pub fn with<R>(
         })
         .unwrap_or_default();
     f(&series, got.and_then(|g| g.events.as_deref()))
+}
+
+/** The settings changed: what was read for them goes at once */
+pub fn forget() {
+    if let Ok(mut s) = STATE.lock() {
+        if let Some(st) = s.as_mut() {
+            st.got = None;
+        }
+    }
 }
 
 /** The window closed: a read under way stops before its next request */

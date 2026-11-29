@@ -102,6 +102,8 @@ impl Inner {
     /** New settings: what was read before is dropped and a read started before is not taken (its timing still counts) */
     fn start_over(&mut self) {
         self.generation += 1;
+        // The Overview's weekly series and events too (the state's lock is taken after this one, never the other way)
+        weekly::forget();
         self.view = None;
         self.error = None;
         self.fetched_at = None;
