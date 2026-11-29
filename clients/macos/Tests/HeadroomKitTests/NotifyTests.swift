@@ -186,6 +186,7 @@ final class NotifyTests: XCTestCase {
         // Another cycle is a reminder of its own
         var later = item
         later.cycle += 5 * 3_600_000
+        later.fireAt = now + 5 * 3_600_000
         s.plan([later], now: now + 400_000, gen: generationMark(2), op: op)
         XCTAssertEqual(s.reminders.count, 2)
         XCTAssertEqual(s.planned.count, 1)
@@ -204,6 +205,34 @@ final class NotifyTests: XCTestCase {
         // Forgotten once kept long enough
         s.plan([], now: now + 300_000 + NOTIFY_KEEP_MS + 1, gen: generationMark(2), op: op)
         XCTAssertEqual(s.reminders, [])
+    }
+
+    func testAReminderJustDueIsShownThoughNoLongerPlanned() {
+        let reset = 1_794_834_000_000.0
+        var s = NotifyState(key: "k")
+        let back = PlannedReminder(kind: "back", provider: "claude", windowId: "five_hour", cycle: reset, fireAt: reset, boundary: "#0",
+                                   title: "Claude · 5h limit", body: "↻ Reset · usable again")
+        s.plan([back], now: reset - 60_000, gen: generationMark(3), op: { "0123abcd" })
+        // Read right after its reset (the plan no longer has it): kept, and shown once
+        s.plan([], now: reset + 5_000, gen: generationMark(3))
+        XCTAssertEqual(s.fireDue(now: reset + 5_000).map(\.body), ["↻ Reset · usable again"])
+        // Past REMINDER_WAIT_MS it goes unshown
+        var late = NotifyState(key: "k")
+        late.plan([back], now: reset - 60_000, gen: generationMark(3))
+        late.plan([], now: reset + 11 * 60_000, gen: generationMark(3))
+        XCTAssertEqual(late.reminders, [])
+    }
+
+    func testAReminderSaysTheMinutesLeftWhenShown() {
+        let now = 1_794_834_300_000.0
+        let s = NotifyState(key: "k")
+        let r = ReminderRecord(id: "a", kind: "runout", provider: "claude", windowId: "five_hour", cycle: now + 3_600_000, fireAt: now,
+                               boundary: "#0", title: "Claude · 5h limit", body: "⚠︎ ~15 min left (runs out 23:04)")
+        var item = PlannedReminder(kind: "runout", provider: "claude", windowId: "five_hour", cycle: now + 3_600_000, fireAt: now, boundary: "#0",
+                                   title: "Claude · 5h limit", body: "⚠︎ ~6 min left (runs out 23:04)")
+        XCTAssertEqual(s.text(of: r, in: [item]).body, "⚠︎ ~6 min left (runs out 23:04)")
+        item.windowId = "seven_day"
+        XCTAssertEqual(s.text(of: r, in: [item]).body, r.body, "not in the plan: as planned")
     }
 
     func testTheSamplePlansReminders() throws {

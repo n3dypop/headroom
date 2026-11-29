@@ -605,8 +605,10 @@ public struct NotifyState: Equatable {
                                       cycle: item.cycle, fireAt: item.fireAt, boundary: item.boundary, confirmed: true, title: item.title,
                                       body: item.body))
         }
-        for (i, r) in reminders.enumerated() where !used.contains(i) && r.fired && r.fireAt > now - NOTIFY_KEEP_MS {
-            out.append(r)
+        for (i, r) in reminders.enumerated() where !used.contains(i) {
+            // One fired stays as a record; one due within the last REMINDER_WAIT_MS stays to be shown (a reset reminder leaves the plan
+            // at its own time)
+            if r.fired ? r.fireAt > now - NOTIFY_KEEP_MS : r.fireAt <= now && r.fireAt > now - REMINDER_WAIT_MS { out.append(r) }
         }
         // The latest to ring first: every one planned, then those fired
         if out.count > KEPT_REMINDERS {
@@ -618,6 +620,16 @@ public struct NotifyState: Equatable {
     /** Time reminders turned off: the planned ones go (those fired stay, so a reset they told isn't told again) */
     public mutating func dropPlanned(now: Double) {
         reminders = reminders.filter { $0.fired && $0.fireAt > now - NOTIFY_KEEP_MS }
+    }
+
+    /** A reminder's title and body as they would be planned now (a run-out's minutes counted from now), or as planned when the plan
+     * no longer has it */
+    public func text(of r: ReminderRecord, in plan: [PlannedReminder]) -> (title: String, body: String) {
+        let item = plan.first { item in
+            sameReminder((r.kind, r.provider, r.windowId, r.cycle), (item.kind, item.provider, item.windowId, item.cycle))
+                && (item.boundary == nil || r.boundary == item.boundary)
+        }
+        return item.map { ($0.title, $0.body) } ?? (r.title, r.body)
     }
 
     /** The planned reminders due now, marked fired (each is shown once) */

@@ -211,7 +211,7 @@ public func eventPhrase(_ e: Event) -> String {
 /** The short name of an event's limit ("5h", "Weekly", "Argon weekly"), nil for one without a limit */
 public func eventLimit(_ e: Event) -> String? {
     guard let id = e.windowId else { return nil }
-    let name = windowNameOf(id, e.label ?? id)
+    let name = windowNameOf(id, e.label ?? "")
     if let scope = e.scope, !scope.isEmpty { return "\(detailScopeName(scope)) \(name.lowercased())" }
     return name
 }

@@ -123,10 +123,16 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             setTimer(nil)
             return
         }
-        let due = state.fireDue(now: Double(nowMs()))
+        let t = Double(nowMs())
+        let due = state.fireDue(now: t)
         if !due.isEmpty {
             save()
-            for r in due { post(id: r.id, title: r.title, body: r.body, provider: r.provider) }
+            // The words worked out again now (a run-out shown late says the minutes left now)
+            let plan = now.view.map { reminderPlan($0, t, TimeZone.current) } ?? []
+            for r in due {
+                let text = state.text(of: r, in: plan)
+                post(id: r.id, title: text.title, body: text.body, provider: r.provider)
+            }
         }
         setTimer(state.nextFireAt)
     }
