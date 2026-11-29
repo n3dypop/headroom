@@ -1,9 +1,11 @@
 // What the widget draws from: the app's snapshot (widget.json) and the providers' icons, both read from the app's folder in the
-// user's own Library (the widget's sandbox lets it read that folder, nothing else). Each page is HeadroomKit's own model at a time.
+// user's own Library (the widget's sandbox lets it read that file and the icons folder, nothing else). Each page is HeadroomKit's own
+// model at a time.
 
 import AppKit
 import Foundation
 import HeadroomKit
+import ImageIO
 
 /** ~/Library/Application Support/Headroom/ of the user, also inside the sandbox (whose home is its container) */
 public func headroomFolder() -> URL {
@@ -33,43 +35,59 @@ public struct WidgetPage {
 
 /** The models set the time zone they read times in: one page is made at a time */
 private let making = NSLock()
+/** Icons are kept at this many pixels at most on their longer side (about twice the largest they are drawn at) */
+private let ICON_PIXELS = 48
+private let NOT_CONNECTED = "Open Headroom to connect"
 
 public struct WidgetSource {
-    public let snapshot: WidgetSnapshot?
+    public let loaded: WidgetSnapshot.Loaded
     public let icons: [String: NSImage]
 
     public init(snapshot: WidgetSnapshot?, icons: [String: NSImage] = [:]) {
-        self.snapshot = snapshot
+        self.init(loaded: snapshot.map(WidgetSnapshot.Loaded.snapshot) ?? WidgetSnapshot.Loaded.none, icons: icons)
+    }
+
+    public init(loaded: WidgetSnapshot.Loaded, icons: [String: NSImage] = [:]) {
+        self.loaded = loaded
         self.icons = icons
     }
 
     /** The snapshot and the icons in a folder (the app's, by default) */
     public static func load(from folder: URL = headroomFolder()) -> WidgetSource {
-        let snapshot = WidgetSnapshot.read(from: folder.appendingPathComponent(WIDGET_FILE))
+        let loaded = WidgetSnapshot.load(from: folder.appendingPathComponent(WIDGET_FILE))
+        var alt: [String] = []
+        if case .snapshot(let s) = loaded { alt = s.altIcons }
         var icons: [String: NSImage] = [:]
         for p in PROVIDER_ORDER {
-            let alt = snapshot?.altIcons.contains(p) == true ? icon(folder, p, alt: true) : nil
-            if let i = alt ?? icon(folder, p, alt: false) { icons[p] = i }
+            let second = alt.contains(p) ? icon(folder, p, alt: true) : nil
+            if let i = second ?? icon(folder, p, alt: false) { icons[p] = i }
         }
-        return WidgetSource(snapshot: snapshot, icons: icons)
+        return WidgetSource(loaded: loaded, icons: icons)
     }
 
-    /** An icon: a PNG of MAX_ICON_BYTES at most, as the app reads them */
+    /** An icon: a PNG of MAX_ICON_BYTES at most, as the app reads them, made small (the widget keeps only what it draws) */
     private static func icon(_ folder: URL, _ provider: String, alt: Bool) -> NSImage? {
         let url = folder.appendingPathComponent("icons/\(alt ? "alt/" : "")\(provider).png")
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let bytes = attributes[.size] as? NSNumber, bytes.intValue <= MAX_ICON_BYTES,
               let data = try? Data(contentsOf: url), usableIcon(data),
-              let image = NSImage(data: data), image.size.width > 0, image.size.height > 0
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: ICON_PIXELS,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+              ] as CFDictionary),
+              image.width > 0, image.height > 0
         else { return nil }
-        return image
+        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 
-    /** The page of a size at a time. `preview` (the widget gallery): the sample when nothing is set yet */
-    public func page(_ size: HomeSize, width: Double, height: Double, at date: Date, preview: Bool = false) -> WidgetPage {
+    /** The page of a size at a time; `builtAt` when the pages were made (whether the app still reads is judged then). `preview` (the
+     * widget gallery): the sample when nothing is set yet */
+    public func page(_ size: HomeSize, width: Double, height: Double, at date: Date, builtAt: Date? = nil, preview: Bool = false) -> WidgetPage {
         making.lock()
         defer { making.unlock() }
         let now = (date.timeIntervalSince1970 * 1000).rounded(.down)
+        let built = ((builtAt ?? date).timeIntervalSince1970 * 1000).rounded(.down)
         let tz = TimeZone.current
         let slot = iconSlot(PROVIDER_ORDER.map { p in icons[p].map { Double($0.size.width / $0.size.height) } })
         func message(_ text: String) -> WidgetPage {
@@ -79,15 +97,24 @@ public struct WidgetSource {
             WidgetPage(content: .home(layout), icons: icons)
         }
         func sample() -> WidgetPage {
-            guard let view = sanitizeView(demoBody(now)) else { return message("Open Headroom to connect") }
+            guard let view = sanitizeView(demoBody(now)) else { return message(NOT_CONNECTED) }
             return home(homeLayout(view, size: size, width: width, height: height, now: now, tz: tz, series: demoSeries(view, now), demo: true,
                                    iconSlot: slot))
         }
-        guard let s = snapshot, s.mode != .setup else { return preview ? sample() : message("Open Headroom to connect") }
-        if s.mode == .sample { return sample() }
+        let s: WidgetSnapshot
+        switch loaded {
+        case .none: return preview ? sample() : message(NOT_CONNECTED)
+        case .unreadable: return preview ? sample() : message("Can't read Headroom's data. Open Headroom")
+        case .snapshot(let snapshot): s = snapshot
+        }
+        switch s.mode {
+        case .setup: return preview ? sample() : message(NOT_CONNECTED)
+        case .sample: return sample()
+        case .live: break
+        }
         guard let body = s.view else { return message(s.error ?? "No data yet") }
-        guard let view = sanitizeView(body) else { return message("Open Headroom to connect") }
+        guard let view = sanitizeView(body) else { return message("Can't read Headroom's data. Open Headroom") }
         return home(homeLayout(view, size: size, width: width, height: height, now: now, tz: tz, series: s.weekly(view, now: now),
-                               cached: s.stale, cachedAt: s.readAt, iconSlot: slot))
+                               cached: s.cached(at: built), cachedAt: s.readAt, iconSlot: slot))
     }
 }

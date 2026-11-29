@@ -65,8 +65,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 EOF
 plutil -lint "$app/Contents/Info.plist"
 
-# The widget's extension (WidgetKit's @main is its entry point): sandboxed, and allowed to read the app's folder only, where the app
-# leaves widget.json and the user's icons (no network, no other file)
+# The widget's extension (WidgetKit's @main is its entry point): sandboxed, and allowed to read two things only: the widget.json the
+# app leaves for it and the user's icons folder (no network; not the settings or the notifications' files beside them)
 appex="$app/Contents/PlugIns/HeadroomWidget.appex"
 mkdir -p "$appex/Contents/MacOS"
 cp "$widget" "$appex/Contents/MacOS/HeadroomWidget"
@@ -117,7 +117,8 @@ cat > "$entitlements" <<'EOF'
 	<true/>
 	<key>com.apple.security.temporary-exception.files.home-relative-path.read-only</key>
 	<array>
-		<string>/Library/Application Support/Headroom/</string>
+		<string>/Library/Application Support/Headroom/widget.json</string>
+		<string>/Library/Application Support/Headroom/icons/</string>
 	</array>
 </dict>
 </plist>

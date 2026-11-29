@@ -55,6 +55,8 @@ public struct HomeScale: Equatable {
 private struct Content {
     /** The time line (reset or run-out time) */
     var reset: Bool
+    /** The marks after it ("est.") */
+    var marks: Bool
     /** The run-out time in place of the reset time (without a time line, ⚠ goes before the value) */
     var forecastTime: Bool
     /** Every per-model limit, not only those at 100% */
@@ -64,9 +66,9 @@ private struct Content {
 
     static func of(_ size: HomeSize) -> Content {
         switch size {
-        case .small: return Content(reset: false, forecastTime: false, scoped: false, trend: false)
-        case .medium: return Content(reset: true, forecastTime: true, scoped: false, trend: false)
-        case .large: return Content(reset: true, forecastTime: true, scoped: true, trend: true)
+        case .small: return Content(reset: false, marks: false, forecastTime: false, scoped: false, trend: false)
+        case .medium: return Content(reset: true, marks: true, forecastTime: true, scoped: false, trend: false)
+        case .large: return Content(reset: true, marks: true, forecastTime: true, scoped: true, trend: true)
         }
     }
 }
@@ -164,6 +166,8 @@ public struct HomeRow {
     /** The value in the secondary color (a missing limit, old values) */
     public var dim: Bool
     public var time: HomeTime?
+    /** After the time: " · est." (the widget's rule asks for a reset estimated and not passed, which the values never are together) */
+    public var partsText: String
     public var missingText: String
     /** nil: the empty track of a missing limit */
     public var bar: BarSegments?
@@ -358,7 +362,8 @@ private func segments(_ s: Shown, _ now: Double) -> BarSegments {
 private func plan(_ r: Source, _ c: Content, _ now: Double) -> HomeRow {
     switch r {
     case .missing(let label, let fitLabel, let text):
-        return HomeRow(missing: true, id: nil, label: label ?? "5h limit", labelRoom: nil, pct: "—", dim: true, time: nil, missingText: text,
+        return HomeRow(missing: true, id: nil, label: label ?? "5h limit", labelRoom: nil, pct: "—", dim: true, time: nil, partsText: "",
+                       missingText: text,
                        bar: nil, fitLabel: fitLabel ?? label ?? "5h limit", rank: rowRank(r), outs: [])
     case .window(let s):
         let w = s.w
@@ -375,6 +380,10 @@ private func plan(_ r: Source, _ c: Content, _ now: Double) -> HomeRow {
             case .text(let text): return HomeTime(mark: mark, timer: nil, text: text)
             }
         }
+        // The marks: "est." for a value whose reset was estimated, as the widget's rowPlan has them
+        let mark = s.valueStatus == "reset_estimated" ? "est." : ""
+        let parts = c.marks && !mark.isEmpty && !s.resetPassed ? [mark] : []
+        let partsText = parts.isEmpty ? "" : "\(reset != nil ? " · " : "")\(parts.joined(separator: " · "))"
         var outs: [Double] = []
         if runsOut, let at = projection?.at { outs.append(at) }
         if let at = time?.timer { outs.append(at) }
@@ -386,7 +395,8 @@ private func plan(_ r: Source, _ c: Content, _ now: Double) -> HomeRow {
             fitLabel = "\(windowName(w)) limit"
         }
         return HomeRow(missing: false, id: w.id, label: rowLabel(w), labelRoom: nil, pct: lead.isEmpty ? value : "\(lead) \(value)",
-                       dim: s.valueStatus == "old", time: time, missingText: "", bar: segments(s, now), fitLabel: fitLabel, rank: rowRank(r),
+                       dim: s.valueStatus == "old", time: time, partsText: partsText, missingText: "", bar: segments(s, now), fitLabel: fitLabel,
+                       rank: rowRank(r),
                        outs: outs)
     }
 }
@@ -426,7 +436,7 @@ private func fittedSizes(_ rows: [HomeRow], _ s: HomeScale, _ width: Double, _ n
         if labelW > 0 { label = Swift.min(label, (width - pctW) / labelW) }
         if !s.sub { continue }
         let resetW = r.time.map { t in s.small + 1 + (t.timer.map { timerWidth($0, now, s.small) } ?? textWidth(t.text, s.small)) } ?? 0
-        let need = r.missing ? textWidth(r.missingText, s.small) : resetW
+        let need = r.missing ? textWidth(r.missingText, s.small) : resetW + textWidth(r.partsText, s.small)
         if need > 0 { small = Swift.min(small, width / need) }
     }
     let k = { (v: Double) in Swift.max(0.7, Swift.min(1, v)) }

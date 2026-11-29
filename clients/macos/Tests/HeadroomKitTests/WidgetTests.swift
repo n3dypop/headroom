@@ -267,3 +267,136 @@ final class WidgetTests: XCTestCase {
         XCTAssertEqual(iconSlot([nil, nil, nil]), 1)
     }
 }
+
+extension WidgetTests {
+    /** The snapshot keeps of a view only what the widget reads: the same drawing, none of what changes with every read */
+    func testTheSnapshotKeepsWhatTheWidgetReadsOfAView() throws {
+        let f = try fixture()
+        var checked = 0
+        for v in try XCTUnwrap(f["views"]?.array) {
+            let name = v["name"]?.string ?? "?"
+            let body = bodyOf(v)
+            let kept = widgetView(body)
+            let a = try XCTUnwrap(sanitizeView(body), name)
+            let b = try XCTUnwrap(sanitizeView(kept), "\(name): the kept view is refused")
+            XCTAssertEqual(a.dataVersion, b.dataVersion)
+            for s in try XCTUnwrap(v["shown"]?.array) {
+                let now = parseTimeForTest(s["now"]?.string, zone: tz)
+                if let d = diff(toJSON(notchModel(a, now, tz).map(\.json)), toJSON(notchModel(b, now, tz).map(\.json)), name) { XCTFail(d) }
+                for size in HomeSize.allCases {
+                    XCTAssertEqual(words(homeLayout(a, size: size, width: 364, height: 382, now: now, tz: tz)),
+                                   words(homeLayout(b, size: size, width: 364, height: 382, now: now, tz: tz)), "\(name) \(size)")
+                }
+                checked += 1
+            }
+        }
+        XCTAssertGreaterThan(checked, 50)
+        // What changes with every read is left out
+        var body = try XCTUnwrap(demoBody(parseTimeForTest("2026-11-18T09:30:00.000Z", zone: tz)).object)
+        body["generated_at"] = .string("2026-11-18T09:30:01.000Z")
+        body["summary"] = .string("x")
+        body["pcs"] = .object(["desktop": .object(["received_minutes_ago": .number(3)])])
+        var claude = try XCTUnwrap(body["claude"]?.object)
+        var windows = try XCTUnwrap(claude["windows"]?.object)
+        var five = try XCTUnwrap(windows["five_hour"]?.object)
+        five["resets_in"] = .number(123)
+        five["resets_at_local"] = .string("18:30")
+        windows["five_hour"] = .object(five)
+        claude["windows"] = .object(windows)
+        body["claude"] = .object(claude)
+        let text = widgetView(.object(body)).text
+        for gone in ["generated_at", "summary", "pcs", "received_minutes_ago", "resets_in", "_local", "collector", "desktop", "laptop"] {
+            XCTAssertFalse(text.contains(gone), gone)
+        }
+        XCTAssertTrue(text.contains("rate_pace") && text.contains("detail_only") && text.contains("boundaries"))
+    }
+
+    func testTheSnapshotIsWrittenWhenTheWidgetWouldDrawSomethingElse() throws {
+        let now = parseTimeForTest("2026-11-18T09:30:00.000Z", zone: tz)
+        let minute = 60_000.0
+        let live = liveState(now)
+        let shown = try XCTUnwrap(WidgetSnapshot.of(live, series: [], previous: nil))
+        XCTAssertTrue(shown.change(from: nil, now: now) == (true, true))
+        // The same values read again: not written until the time in the file is 10 minutes old, then without drawing (the widget
+        // still takes them as current), or at once when it may already say they are the last ones
+        var again = live
+        again.fetchedAt = Int64(now + 5 * minute)
+        XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(again, series: [], previous: shown)).change(from: shown, now: now + 5 * minute) == (false, false))
+        again.fetchedAt = Int64(now + 10 * minute)
+        XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(again, series: [], previous: shown)).change(from: shown, now: now + 10 * minute) == (true, false))
+        again.fetchedAt = Int64(now + 25 * minute)
+        XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(again, series: [], previous: shown)).change(from: shown, now: now + 25 * minute) == (true, true))
+        // New values: drawn with the next reload; a failed read, another icon, the sample: at once
+        var newer = live
+        let body = demoBody(now + minute)
+        newer.take(.success(sanitizeView(body)), now: Int64(now + minute), mono: 2, body: body)
+        let next = try XCTUnwrap(WidgetSnapshot.of(newer, series: [], previous: shown))
+        XCTAssertTrue(next.change(from: shown, now: now + minute) == (true, false))
+        var failed = live
+        failed.error = ReadError.network.text
+        XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(failed, series: [], previous: shown)).change(from: shown, now: now) == (true, true))
+        var icons = live
+        icons.settings.prefs.setAltIcon("codex", true)
+        XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(icons, series: [], previous: shown)).change(from: shown, now: now) == (true, true))
+        XCTAssertTrue(WidgetSnapshot(mode: .sample).change(from: shown, now: now) == (true, true))
+
+        // The widget says the values are the last ones after a failed read, or when the app hasn't read for 20 minutes
+        XCTAssertFalse(shown.cached(at: now + 19 * minute))
+        XCTAssertTrue(shown.cached(at: now + 21 * minute))
+        XCTAssertTrue(shown.quitting.cached(at: now))
+        XCTAssertFalse(WidgetSnapshot(mode: .sample).cached(at: now + 100 * minute))
+        XCTAssertFalse(WidgetSnapshot(mode: .live, error: "x").cached(at: now + 100 * minute))
+    }
+
+    func testTheWeeklySeriesStayWhileTheyAreOfTheViewsAccount() throws {
+        let now = parseTimeForTest("2026-11-18T09:30:00.000Z", zone: tz)
+        let live = liveState(now)
+        let view = try XCTUnwrap(live.view)
+        let read = try XCTUnwrap(WidgetSnapshot.of(live, series: demoSeries(view, now), previous: nil))
+        XCTAssertEqual(read.series.compactMap { $0["provider"]?.string }, ["codex", "claude", "gemini"])
+        // Started again, nothing read yet: the series before stay
+        let kept = try XCTUnwrap(WidgetSnapshot.of(live, series: [], previous: read))
+        XCTAssertEqual(kept.series, read.series)
+        // One read again: it replaces its own, the others stay, in the providers' order
+        let one = demoSeries(view, now + 60_000).filter { $0.0 == "claude" }
+        let mixed = try XCTUnwrap(WidgetSnapshot.of(live, series: one, previous: read))
+        XCTAssertEqual(mixed.series.compactMap { $0["provider"]?.string }, ["codex", "claude", "gemini"])
+        XCTAssertEqual(mixed.series[0], read.series[0])
+        // Another account (a new boundary): those before go
+        var other = live
+        var body = try XCTUnwrap(demoBody(now).object)
+        body["boundaries"] = .object(["claude": .string("#1"), "codex": .string("#0"), "gemini": .string("#0")])
+        body["data_version"] = .number(2)
+        other.take(.success(sanitizeView(.object(body))), now: Int64(now), mono: 2, body: .object(body))
+        let moved = try XCTUnwrap(WidgetSnapshot.of(other, series: [], previous: read))
+        XCTAssertEqual(moved.series.compactMap { $0["provider"]?.string }, ["codex", "gemini"])
+    }
+
+    func testAMissingFileIsToldFromOneThatCantBeRead() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("headroom-widget-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent(WIDGET_FILE)
+        XCTAssertEqual(WidgetSnapshot.load(from: file), WidgetSnapshot.Loaded.none)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("not a snapshot".utf8).write(to: file)
+        XCTAssertEqual(WidgetSnapshot.load(from: file), .unreadable)
+        try WidgetSnapshot(mode: .setup).write(to: file)
+        XCTAssertEqual(WidgetSnapshot.load(from: file), .snapshot(WidgetSnapshot(mode: .setup)))
+    }
+
+    /** The widget's "est." mark asks for a value whose reset was estimated but hasn't passed, which no value is: never drawn, as on
+     * the iPhone; a value past its reset says "↻ Reset" instead */
+    func testAResetValueSaysReset() throws {
+        let now = parseTimeForTest("2026-11-18T09:30:00.000Z", zone: tz)
+        let view = try XCTUnwrap(sanitizeView(demoBody(now)))
+        for size in [HomeSize.medium, .large] {
+            let later = homeRows(view, size, now + 4 * 3_600_000, tz)
+            let five = try XCTUnwrap(later.first { $0.provider == "claude" }?.rows.first { $0.id == "five_hour" })
+            XCTAssertEqual(five.time, HomeTime(mark: .reset, timer: nil, text: "Reset"))
+            XCTAssertEqual(five.partsText, "")
+            XCTAssertEqual(five.pct, "100%")
+        }
+        let small = homeRows(view, .small, now + 4 * 3_600_000, tz)
+        XCTAssertEqual(small.first { $0.provider == "claude" }?.rows.first?.pct, "↻ 100%")
+    }
+}

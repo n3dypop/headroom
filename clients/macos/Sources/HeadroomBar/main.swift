@@ -94,7 +94,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let notifier else { return }
         let w = HeadroomWindowController(app: app, notifier: notifier)
         // The icons the window reads when it opens (both sets), for the notch too
-        w.onIcons = { [weak self] in self?.notch?.setIcons($0) }
+        w.onIcons = { [weak self] in
+            self?.notch?.setIcons($0)
+            self?.feed?.iconsRead($0)
+        }
         w.onClosed = { [weak self, weak w] in
             guard let self, let w, self.window === w else { return }
             self.window = nil

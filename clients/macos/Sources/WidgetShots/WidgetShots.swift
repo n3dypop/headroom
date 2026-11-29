@@ -1,6 +1,7 @@
 // Draws the widget's pages to PNG files without a widget host, for looking at them next to the iPhone widget (CI keeps them):
 //   swift run --package-path clients/macos WidgetShots <folder> [clients/windows/tests/parity.json]
-// Each size, light and dark: the sample, its last values after a failed read, nothing set yet, and the first views of the parity
+// Each size, light and dark: the sample, its last values after a failed read, nothing set yet, an error, a file that can't be read,
+// and the first views of the parity
 // fixture at their first time. Not part of the app.
 
 import AppKit
@@ -27,6 +28,7 @@ struct Shots {
             ("stale", WidgetSource(snapshot: WidgetSnapshot(mode: .live, view: demoBody(nowMs - 40 * 60_000), readAt: nowMs - 40 * 60_000,
                                                             stale: true)), now),
             ("error", WidgetSource(snapshot: WidgetSnapshot(mode: .live, error: "Couldn't reach the server")), now),
+            ("unreadable", WidgetSource(loaded: .unreadable), now),
         ]
         if args.count >= 2, let data = try? Data(contentsOf: URL(fileURLWithPath: args[args.startIndex + 1])),
            let fixture = JSON.parse(data), let views = fixture["views"]?.array {

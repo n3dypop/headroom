@@ -57,13 +57,15 @@ struct Provider: TimelineProvider {
         for ms in first.page.outs where ms >= from && ms < to {
             dates.append(Date(timeIntervalSince1970: ms / 1000))
         }
-        let later = Set(dates).sorted().map { entry(source, context, $0) }
+        let later = Set(dates).sorted().map { entry(source, context, $0, builtAt: now) }
         completion(Timeline(entries: [first] + later, policy: .atEnd))
     }
 
-    private func entry(_ source: WidgetSource, _ context: Context, _ date: Date) -> Entry {
+    /** `builtAt`: when the timeline was made (whether the app still reads is judged then, for all of its entries) */
+    private func entry(_ source: WidgetSource, _ context: Context, _ date: Date, builtAt: Date? = nil) -> Entry {
         let (w, h) = points(context)
-        return Entry(date: date, page: source.page(homeSize(context.family), width: w, height: h, at: date, preview: context.isPreview))
+        return Entry(date: date, page: source.page(homeSize(context.family), width: w, height: h, at: date, builtAt: builtAt,
+                                                   preview: context.isPreview))
     }
 }
 

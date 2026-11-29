@@ -1,14 +1,47 @@
-// What the app leaves for its widget: ~/Library/Application Support/Headroom/widget.json, written whenever what the app shows
-// changes. Live, the view as the server sent it, when it was read and the weekly series the Overview read for it; for the sample,
-// only that it is the sample (the widget builds it); before a server is set, only that. Never the token, the keychain item that
-// holds it, or the server's address: the widget reads no server.
+// What the app leaves for its widget: ~/Library/Application Support/Headroom/widget.json, written whenever what the widget would draw
+// changes. Live, the view (only what the widget reads of the server's: none of its fields that change with every read), when it was
+// read and the weekly series read for it; for the sample, only that it is the sample (the widget builds it); before a server is set,
+// only that. Never the token, the keychain item that holds it, or the server's address: the widget reads no server.
 
 import Foundation
 
 /** The file's name in the app's folder */
 public let WIDGET_FILE = "widget.json"
-/** A snapshot is a few tens of kilobytes; a file far larger is not one */
-public let MAX_WIDGET_BYTES = 1024 * 1024
+/** A snapshot is a few tens of kilobytes: a view is 2 MB at most (as the app reads one), with room for the series */
+public let MAX_WIDGET_BYTES = 3 * 1024 * 1024
+/** A live snapshot whose read is older than this, though no read failed, is the last values all the same: the app isn't running (it
+ * keeps the time fresher than REFRESH_READ_MS while it reads) */
+public let LOST_READ_MS = 20 * 60_000.0
+let REFRESH_READ_MS = 10 * 60_000.0
+
+/** What the widget reads of a view: what sanitizeView checks and the widget draws (no PC names, no times relative to the read) */
+private let VIEW_KEYS = ["view_version", "data_version", "boundaries"]
+private let PROVIDER_KEYS = ["status", "plan", "error_code", "blocked", "main_window_ids", "window_ids"]
+private let WINDOW_KEYS = ["id", "label", "scope", "used_percent", "recent_consumed_percent", "recent_minutes", "recent_quality", "confidence",
+                           "fetched_at", "resets_at", "rate_15m", "rate_60m", "rate_24h", "rate_pace", "detail_only"]
+
+/** A view as the snapshot keeps it: the server's with only the fields the widget reads (each as it was, a missing one still missing) */
+public func widgetView(_ body: JSON) -> JSON {
+    guard let o = body.object else { return body }
+    var out: [String: JSON] = [:]
+    for k in VIEW_KEYS { if let v = o[k] { out[k] = v } }
+    for p in PROVIDER_ORDER {
+        guard let v = o[p] else { continue }
+        guard let po = v.object else {
+            out[p] = v
+            continue
+        }
+        var q: [String: JSON] = [:]
+        for k in PROVIDER_KEYS { if let x = po[k] { q[k] = x } }
+        if let ws = po["windows"] {
+            q["windows"] = ws.object.map { wo in
+                .object(wo.mapValues { w in w.object.map { .object($0.filter { WINDOW_KEYS.contains($0.key) }) } ?? w })
+            } ?? ws
+        }
+        out[p] = .object(q)
+    }
+    return .object(out)
+}
 
 public struct WidgetSnapshot: Equatable {
     public enum Mode: String {
@@ -51,11 +84,19 @@ public struct WidgetSnapshot: Equatable {
         case .live: break
         }
         if let view = s.view, let body = s.body {
-            let bodies = series.compactMap { item -> JSON? in
+            var bodies = series.compactMap { item -> JSON? in
                 view.boundary(item.0).map { seriesBody(item.0, $0, item.1) }
             }
-            return WidgetSnapshot(mode: .live, view: body, readAt: s.fetchedAt.map { Double($0) }, stale: s.error != nil, series: bodies,
-                                  altIcons: icons)
+            // A provider's series not read since (the app started again): the one before, while it was read under the view's account
+            for old in previous?.series ?? [] {
+                guard let p = old["provider"]?.string, !bodies.contains(where: { $0["provider"]?.string == p }),
+                      let b = old["boundary"]?.string, b == view.boundary(p) else { continue }
+                bodies.append(old)
+            }
+            let rank = { (b: JSON) in PROVIDER_ORDER.firstIndex(of: b["provider"]?.string ?? "") ?? PROVIDER_ORDER.count }
+            bodies.sort { rank($0) < rank($1) }
+            return WidgetSnapshot(mode: .live, view: widgetView(body), readAt: s.fetchedAt.map { Double($0) }, stale: s.error != nil,
+                                  series: bodies, altIcons: icons)
         }
         // Nothing read since the app started, with the same settings: what the widget shows from before stays, said to be the last
         // values once a read fails
@@ -66,6 +107,27 @@ public struct WidgetSnapshot: Equatable {
             return kept
         }
         return WidgetSnapshot(mode: .live, error: s.error, altIcons: icons)
+    }
+
+    /** Whether the widget, drawing at `now`, shows the values as the last ones read: a read failed, or none for LOST_READ_MS */
+    public func cached(at now: Double) -> Bool {
+        guard mode == .live, view != nil else { return false }
+        return stale || (readAt.map { now - $0 > LOST_READ_MS } ?? false)
+    }
+
+    /** Whether to write this over `last` (what the file holds) at `now`, and whether the widget is to draw it at once rather than
+     * with the next new values: a change of what it draws (at once when more than the values changed), or the same values read
+     * again once the time in the file is REFRESH_READ_MS old (at once when the widget may already say they are the last ones) */
+    public func change(from last: WidgetSnapshot?, now: Double) -> (write: Bool, urgent: Bool) {
+        guard let last else { return (true, true) }
+        if !sameShown(as: last) {
+            let urgent = last.mode != mode || last.stale != stale || (last.view == nil) != (view == nil) || last.error != error
+                || last.altIcons != altIcons
+            return (true, urgent)
+        }
+        guard mode == .live, view != nil, !stale, let read = readAt, let before = last.readAt, read - before >= REFRESH_READ_MS
+        else { return (false, false) }
+        return (true, now - before > LOST_READ_MS)
     }
 
     /** The same snapshot, its values said to be the last ones read (the app is quitting) */
@@ -118,12 +180,30 @@ public struct WidgetSnapshot: Equatable {
         try encoded.write(to: url, options: .atomic)
     }
 
+    /** What a file holds */
+    public enum Loaded: Equatable {
+        case none
+        /** There, but it can't be read or isn't a snapshot */
+        case unreadable
+        case snapshot(WidgetSnapshot)
+    }
+
+    public static func load(from url: URL) -> Loaded {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+            guard let bytes = attributes[.size] as? NSNumber, bytes.intValue <= MAX_WIDGET_BYTES else { return .unreadable }
+            return decode(try Data(contentsOf: url)).map(Loaded.snapshot) ?? .unreadable
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile || e.code == .fileNoSuchFile {
+            return .none
+        } catch {
+            return .unreadable
+        }
+    }
+
     /** The snapshot in a file; nil when there is none, or it can't be read */
     public static func read(from url: URL) -> WidgetSnapshot? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
-              let bytes = attributes[.size] as? NSNumber, bytes.intValue <= MAX_WIDGET_BYTES,
-              let data = try? Data(contentsOf: url) else { return nil }
-        return decode(data)
+        if case .snapshot(let s) = load(from: url) { return s }
+        return nil
     }
 
     /** The weekly series it carries that were read under the view's account, checked as the widget checks them, at `now` */

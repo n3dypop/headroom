@@ -293,6 +293,9 @@ private struct RowView: SwiftUI.View {
                     Text(t.text).font(.system(size: size)).foregroundColor(c.sub).lineLimit(1)
                 }
             }
+            if !r.missing && !r.partsText.isEmpty {
+                Text(r.partsText).font(.system(size: size)).foregroundColor(c.sub).lineLimit(1)
+            }
             Spacer(minLength: 0)
         }
         .frame(width: width, height: s.subHeight)
