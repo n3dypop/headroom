@@ -568,7 +568,37 @@ fn recent_settled_at(w: &Window) -> Option<f64> {
     Some(fetched + span * MINUTE)
 }
 
-fn at_display_time(w: &Window, now: f64) -> Shown {
+/** A provider's overall 5-hour limit can't be used while its overall weekly limit is used up: until the weekly one resets, the
+ * 5-hour one is shown used up too, resetting when the weekly one does. None: the limit as it is */
+fn held_by_weekly(w: &Window, p: Option<&Provider>, now: f64) -> Option<Window> {
+    let p = p?;
+    let main = |id: &str| p.main_window_ids.iter().any(|x| x == id);
+    if w.id != "five_hour"
+        || w.scope.as_deref().is_some_and(|s| !s.is_empty())
+        || !main("five_hour")
+        || !main("seven_day")
+    {
+        return None;
+    }
+    let weekly = p.window("seven_day")?;
+    if weekly.scope.as_deref().is_some_and(|s| !s.is_empty()) || weekly.used_percent < 100.0 {
+        return None;
+    }
+    let reset = parse_time(weekly.resets_at.as_deref());
+    if reset.is_finite() && reset <= now {
+        return None;
+    }
+    Some(Window {
+        used_percent: 100.0,
+        resets_at: weekly.resets_at.clone(),
+        ..w.clone()
+    })
+}
+
+/** A limit at draw time; with its provider, a 5-hour limit held by a used-up weekly one is shown used up (held_by_weekly) */
+fn at_display_time(raw: &Window, now: f64, p: Option<&Provider>) -> Shown {
+    let held = held_by_weekly(raw, p, now);
+    let w = held.as_ref().unwrap_or(raw);
     let reset = parse_time(w.resets_at.as_deref());
     let passed = reset.is_finite() && reset <= now;
     let fetched = parse_time(w.fetched_at.as_deref());
@@ -687,7 +717,7 @@ pub fn groups_of(view: &View, now: f64) -> Vec<Group> {
     let mut items: Vec<(&str, Shown)> = Vec::new();
     let push = |items: &mut Vec<(&str, Shown)>, provider: &'static str, w: &Window| {
         if !items.iter().any(|(p, s)| *p == provider && s.w.id == w.id) {
-            items.push((provider, at_display_time(w, now)));
+            items.push((provider, at_display_time(w, now, view.provider(provider))));
         }
     };
     for provider in &listed {
@@ -705,7 +735,7 @@ pub fn groups_of(view: &View, now: f64) -> Vec<Group> {
                 let w = p.window(id).expect("listed windows exist");
                 if w.scope.is_some()
                     && !w.detail_only
-                    && at_display_time(w, now).w.used_percent >= 100.0
+                    && at_display_time(w, now, Some(p)).w.used_percent >= 100.0
                 {
                     push(&mut items, provider, w);
                 }
@@ -736,7 +766,7 @@ pub fn groups_of(view: &View, now: f64) -> Vec<Group> {
                                 .iter()
                                 .any(|r| r.window().is_some_and(|s| s.w.id == *id))
                         {
-                            rows.push(Row::Window(at_display_time(w, now)));
+                            rows.push(Row::Window(at_display_time(w, now, Some(p))));
                         }
                     }
                 }
@@ -1780,7 +1810,7 @@ pub fn detail_model(view: &View, now: f64, tz: &TimeZone) -> Vec<DetailProvider>
             d.limits = detail_order(p)
                 .into_iter()
                 .map(|w| {
-                    let s = at_display_time(w, now);
+                    let s = at_display_time(w, now, Some(p));
                     DetailLimit {
                         id: w.id.clone(),
                         label: limit_label(&s.w),

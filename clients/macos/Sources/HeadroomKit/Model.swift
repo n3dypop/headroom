@@ -473,7 +473,22 @@ private func recentSettledAt(_ w: Window) -> Double? {
     return fetched + span * MINUTE
 }
 
-private func atDisplayTime(_ w: Window, _ now: Double) -> Shown {
+/** A provider's overall 5-hour limit can't be used while its overall weekly limit is used up: until the weekly one resets, the 5-hour
+ * one is shown used up too, resetting when the weekly one does. nil: the limit as it is */
+private func heldByWeekly(_ w: Window, _ p: Provider?, _ now: Double) -> Window? {
+    guard let p, w.id == "five_hour", (w.scope ?? "").isEmpty, p.mainWindowIds.contains("five_hour"), p.mainWindowIds.contains("seven_day"),
+          let weekly = p.window("seven_day"), (weekly.scope ?? "").isEmpty, weekly.usedPercent >= 100 else { return nil }
+    let reset = parseTime(weekly.resetsAt)
+    if reset.isFinite && reset <= now { return nil }
+    var held = w
+    held.usedPercent = 100
+    held.resetsAt = weekly.resetsAt
+    return held
+}
+
+/** A limit at draw time; with its provider, a 5-hour limit held by a used-up weekly one is shown used up (heldByWeekly) */
+private func atDisplayTime(_ raw: Window, _ now: Double, _ p: Provider? = nil) -> Shown {
+    let w = heldByWeekly(raw, p, now) ?? raw
     let reset = parseTime(w.resetsAt)
     let passed = reset.isFinite && reset <= now
     let fetched = parseTime(w.fetchedAt)
@@ -551,7 +566,7 @@ func groupsOf(_ view: View, _ now: Double) -> [Group] {
     // The widget's selectWindows: the overall limits of every provider, then the per-model ones at 100%
     var items: [(String, Shown)] = []
     func push(_ provider: String, _ w: Window) {
-        if !items.contains(where: { $0.0 == provider && $0.1.w.id == w.id }) { items.append((provider, atDisplayTime(w, now))) }
+        if !items.contains(where: { $0.0 == provider && $0.1.w.id == w.id }) { items.append((provider, atDisplayTime(w, now, view.provider(provider)))) }
     }
     for provider in listed {
         guard let p = view.provider(provider) else { continue }
@@ -560,7 +575,7 @@ func groupsOf(_ view: View, _ now: Double) -> [Group] {
     for provider in listed {
         guard let p = view.provider(provider) else { continue }
         for id in p.windowIds {
-            if let w = p.window(id), w.scope != nil, !w.detailOnly, atDisplayTime(w, now).w.usedPercent >= 100 { push(provider, w) }
+            if let w = p.window(id), w.scope != nil, !w.detailOnly, atDisplayTime(w, now, p).w.usedPercent >= 100 { push(provider, w) }
         }
     }
     return listed.map { provider in
@@ -572,7 +587,7 @@ func groupsOf(_ view: View, _ now: Double) -> [Group] {
                 for id in p.windowIds {
                     guard let w = p.window(id) else { continue }
                     let wanted = detail ? w.detailOnly : (w.scope != nil && !w.detailOnly)
-                    if wanted && !rows.contains(where: { $0.shown?.w.id == id }) { rows.append(.window(atDisplayTime(w, now))) }
+                    if wanted && !rows.contains(where: { $0.shown?.w.id == id }) { rows.append(.window(atDisplayTime(w, now, p))) }
                 }
             }
         }
@@ -1203,7 +1218,7 @@ public func detailModel(_ view: View, _ now: Double, _ tz: TimeZone) -> [DetailP
         }
         d.missingFiveHour = (p.status == "ok" || p.status == "stale") && !p.mainWindowIds.isEmpty && !p.mainWindowIds.contains("five_hour")
         d.limits = detailOrder(p).map { w in
-            let s = atDisplayTime(w, now)
+            let s = atDisplayTime(w, now, p)
             return DetailLimit(id: w.id, label: limitLabel(s.w), left: (s.resetPassed ? "↻ " : "") + remainingText(s), old: s.valueStatus == "old",
                                pieces: pieces(s, now), tiles: detailTiles(s, now))
         }

@@ -147,6 +147,31 @@ test("Staleness and reset (estimated) are recomputed at draw time; after a reset
   assert.equal(reset.status_text, "Reset (estimated) · Recent: no data");
 });
 
+test("A used-up weekly limit holds the 5-hour one: shown used up, resetting when the weekly one does", () => {
+  const five = { id: "five_hour", label: "5h", scope: null, used_percent: 0, recent_consumed_percent: null, recent_quality: "unknown",
+    confidence: "high", fetched_at: "2026-11-16T12:59:00.000Z", resets_at: null, rate_pace: 0 };
+  const weekly = { ...five, id: "seven_day", label: "7d", used_percent: 100, resets_at: "2026-11-18T03:00:00.000Z" };
+  const p = { main_window_ids: ["five_hour", "seven_day"], windows: { five_hour: five, seven_day: weekly } };
+  const held = lib.atDisplayTime(five, NOW, p);
+  assert.deepEqual([held.used_percent, held.remaining_percent_int, held.resets_at], [100, 0, weekly.resets_at]);
+  assert.equal(lib.atDisplayTime(five, NOW).used_percent, 0, "without its provider, as it is");
+  // The weekly limit reset since: the 5-hour one as it is
+  assert.equal(lib.atDisplayTime(five, new Date("2026-11-18T03:05:00.000Z"), p).used_percent, 0);
+  // Not used up, or a per-model weekly limit, or a per-model 5-hour one: no hold
+  const partly = { ...p, windows: { ...p.windows, seven_day: { ...weekly, used_percent: 99.5 } } };
+  assert.equal(lib.atDisplayTime(five, NOW, partly).used_percent, 0);
+  const scoped = { main_window_ids: ["five_hour"], windows: { five_hour: five, seven_day_argon: { ...weekly, id: "seven_day_argon", scope: "Argon" } } };
+  assert.equal(lib.atDisplayTime(five, NOW, scoped).used_percent, 0);
+  const model5h = { ...five, id: "partner_five_hour", scope: "Claude and GPT" };
+  assert.equal(lib.atDisplayTime(model5h, NOW, p).used_percent, 0);
+  // In the groups (notch, widget) and the details alike
+  const view = lib.sanitizeView({ view_version: 1, data_version: 1, boundaries: null, claude: null, codex: null,
+    gemini: { status: "ok", plan: "pro", error_code: null, blocked: true, collector: "desktop", main_window_ids: "five_hour,seven_day",
+      window_ids: "five_hour,seven_day", windows: { five_hour: { ...five, recent_minutes: 60 }, seven_day: { ...weekly, recent_minutes: 1440 } } } });
+  const row = lib.groupsOf(view, "gemini", NOW).find((g: any) => g.provider === "gemini").rows.find((r: any) => r.window.id === "five_hour");
+  assert.deepEqual([row.window.used_percent, row.window.resets_at], [100, weekly.resets_at]);
+});
+
 test("Overall limits come first; per-model and per-group limits are appended only at 100%", () => {
   const view = sampleView();
   const keys = (v: unknown, param: string) => plain(lib.selectWindows(lib.sanitizeView(v), param, NOW).map((x: any) => `${x.provider}.${x.window.id}`));

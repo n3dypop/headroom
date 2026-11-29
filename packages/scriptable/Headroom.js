@@ -11,7 +11,7 @@
 // From here down to "Widget rendering below" everything is a pure function that doesn't use the Scriptable API (tested with Node).
 // Startup is at the end (main runs after all constants are defined)
 
-const HEADROOM_VERSION = 125;
+const HEADROOM_VERSION = 126;
 /** View version this script can read (VIEW_VERSION in packages/core) */
 const VIEW_VERSION = 1;
 /** Settings are stored as JSON in a single Keychain item (so the server and credentials are always read as a pair) */
@@ -512,10 +512,25 @@ function formatDuration(minutes) {
 }
 
 /**
- * The window at draw time (staleness and "reset (estimated)" recomputed). If the reset time has passed, 0% (estimated),
- * without the previous cycle's recent consumption (gray). Labels follow the same order as statusText in packages/core (wording in English)
+ * A provider's overall 5-hour limit can't be used while its overall weekly limit is used up: until the weekly one resets, the 5-hour
+ * one is shown used up too, resetting when the weekly one does. Otherwise the limit as it is
  */
-function atDisplayTime(w, now) {
+function heldByWeekly(w, p, now) {
+  if (!p || w.id !== "five_hour" || w.scope || !p.main_window_ids?.includes("five_hour")) return w;
+  const weekly = p.main_window_ids.includes("seven_day") ? p.windows?.seven_day : null;
+  if (!weekly || weekly.scope || weekly.used_percent < 100) return w;
+  const reset = Date.parse(weekly.resets_at ?? "");
+  if (Number.isFinite(reset) && reset <= now.getTime()) return w;
+  return { ...w, used_percent: 100, resets_at: weekly.resets_at, held_by_weekly: true };
+}
+
+/**
+ * The window at draw time (staleness and "reset (estimated)" recomputed). If the reset time has passed, 0% (estimated),
+ * without the previous cycle's recent consumption (gray). With its provider (p), a 5-hour limit held by a used-up weekly one is shown
+ * used up (heldByWeekly). Labels follow the same order as statusText in packages/core (wording in English)
+ */
+function atDisplayTime(raw, now, p = null) {
+  const w = heldByWeekly(raw, p, now);
   const reset = Date.parse(w.resets_at ?? "");
   const passed = Number.isFinite(reset) && reset <= now.getTime();
   const fetched = Date.parse(w.fetched_at ?? "");
@@ -573,7 +588,7 @@ function shortMark(w, timeRow = false) {
 
 /** A limit as shown on the lock screen: its display-time values */
 function lockWindow(view, provider, w, now) {
-  return atDisplayTime(w, now);
+  return atDisplayTime(w, now, view?.[provider]);
 }
 
 /**
@@ -641,7 +656,7 @@ function selectWindows(view, parameter, now) {
   const full = (provider) => {
     for (const id of view?.[provider]?.window_ids ?? []) {
       const w = view[provider].windows[id];
-      if (w.scope !== null && !w.detail_only && atDisplayTime(w, now).used_percent >= 100) push(provider, id);
+      if (w.scope !== null && !w.detail_only && atDisplayTime(w, now, view[provider]).used_percent >= 100) push(provider, id);
     }
   };
   const providers = q.providers.length > 0 ? q.providers : defaultProviders(view);
@@ -677,7 +692,7 @@ function groupsOf(view, parameter, now, options = {}) {
     if (options.allScoped && q.limits.length === 0 && listed.includes(provider) && p) {
       for (const id of p.window_ids) {
         if (p.windows[id].scope !== null && !p.windows[id].detail_only && !rows.some((r) => r.window.id === id)) {
-          rows.push({ kind: "window", window: atDisplayTime(p.windows[id], now) });
+          rows.push({ kind: "window", window: atDisplayTime(p.windows[id], now, p) });
         }
       }
     }
@@ -686,7 +701,7 @@ function groupsOf(view, parameter, now, options = {}) {
     // most's, given apart: otherMakers false)
     if (q.limits.length === 0 && options.otherMakers !== false && listed.includes(provider) && p) {
       for (const id of p.window_ids) {
-        if (p.windows[id].detail_only && !rows.some((r) => r.window.id === id)) rows.push({ kind: "window", window: atDisplayTime(p.windows[id], now) });
+        if (p.windows[id].detail_only && !rows.some((r) => r.window.id === id)) rows.push({ kind: "window", window: atDisplayTime(p.windows[id], now, p) });
       }
     }
     // As in the details: the overall limits, then the provider's own per-model ones; in each, the shorter window first (5h, weekly)
@@ -1411,8 +1426,9 @@ function reminderPlan(view, now) {
   for (const provider of PROVIDER_ORDER) {
     const p = view?.[provider];
     if (!p) continue;
-    const windows = p.main_window_ids.map((id) => atDisplayTime(p.windows[id], now));
-    const full = windows.filter((w) => !w.reset_passed && w.used_percent >= 100);
+    const windows = p.main_window_ids.map((id) => atDisplayTime(p.windows[id], now, p));
+    // A 5-hour limit held by the weekly one is not its own reason: the weekly one is named
+    const full = windows.filter((w) => !w.reset_passed && w.used_percent >= 100 && !w.held_by_weekly);
     if (full.length > 0) {
       // Usable again only once every limit at 100% resets: with a reset time unknown there is no time to remind at
       if (!full.every((w) => resetDate(w, now))) continue;
@@ -1702,7 +1718,7 @@ function selectAlerts(events, view, now, opts = {}) {
   const limitsInBatch = list.filter((e) => e.kind === "limit" && e.window_id);
   const limitInBatch = (e) => limitsInBatch.some((l) => keyOf(l) === keyOf(e) && sameAccount(l.boundary, eventAt(l), e));
   const stillFull = (e) => (viewFor(e)?.[e.provider]?.main_window_ids ?? []).some((id) => {
-    const w = atDisplayTime(viewFor(e)[e.provider].windows[id], now);
+    const w = atDisplayTime(viewFor(e)[e.provider].windows[id], now, viewFor(e)[e.provider]);
     return !w.reset_passed && w.used_percent >= 100;
   });
   const alerts = [];
@@ -1757,7 +1773,7 @@ function selectAlerts(events, view, now, opts = {}) {
         // The run-out time: the view's forecast now if it has the limit (a forecast that lasts drops the warning), otherwise at the
         // latest the event's creation plus its minutes (the minutes count from the observation, which came before)
         const w = viewFor(e)?.[e.provider]?.windows?.[e.window_id];
-        const p = w ? projectionOf(atDisplayTime(w, now), now) : null;
+        const p = w ? projectionOf(atDisplayTime(w, now, viewFor(e)[e.provider]), now) : null;
         if (w && !p?.runsOut) continue;
         const at = p?.runsOut ? p.at : Date.parse(e.created_at) + (e.eta_minutes ?? 0) * 60000;
         if (!(at > t)) continue;
@@ -2379,7 +2395,7 @@ function detailHtml(input) {
       : "";
     const ids = detailOrder(p);
     const limits = ids.map((wid) => {
-      const w = atDisplayTime(p.windows[wid], now);
+      const w = atDisplayTime(p.windows[wid], now, p);
       const s = barSegmentsAt(w, now);
       const pct = (x) => `${Math.max(0, Math.round(x * 1000) / 10)}%`;
       const bar = `<div class="bar${s.faded ? " faded" : ""}"><i style="width:${pct(s.remaining - s.projected)};background:${BRAND_COLORS[id]}"></i>` +
@@ -6017,7 +6033,7 @@ if (typeof Script !== "undefined" && typeof ListWidget !== "undefined") {
 } else if (typeof module !== "undefined") {
   module.exports = {
     HEADROOM_VERSION, VIEW_VERSION, KEYCHAIN_CONFIG, KEYCHAIN_CURRENT, KEYCHAIN_LEGACY, MAX_WINDOWS, normalizeBaseUrl, buildRequest, validateSetup, sanitizeView,
-    atDisplayTime, recentSettledAt, shortMark, selectWindows, groupsOf, barSegments, barWidths, windowName, limitLabel, shortName,
+    atDisplayTime, heldByWeekly, recentSettledAt, shortMark, selectWindows, groupsOf, barSegments, barWidths, windowName, limitLabel, shortName,
     percentText, compactPercent, parseParameter, lockMissing, LIMIT_NAMES, mostFirst, sortRows, demoResult, DEMO_SCENARIOS, rowPlan, textWidth, fittedSizes, ringOf, ringImage, LOCK_RINGS, lockPicks, drawLockPair, drawLockOthers, othersMissing, LOCK_TITLE_WIDTH, LOCK_TEXT, LOCK_LINE_WIDTH, LOCK_SHORT_WORDS, fitSize, countdownWidth, INLINE_WIDTH, SHORT_ERROR_NAMES, timeShort, whenShort, TIME_SYMBOLS, limitName, refreshAfter, inlineText, segmentShape, BRAND_COLORS, ICONS, ALT_ICONS, KEYCHAIN_ICONS, readIconChoice, currentIcons, pngAspect, iconBox, iconSlot, lockSlack, lockOrder, KEYCHAIN_APPEARANCE, readAppearance, rowLabel, WIDGET_SCOPE_NAMES, widgetScopeName, KEYCHAIN_GUIDES, readGuides, guidesImage, GUIDE_COLORS, themed, pageAppearance, WIDGET_BG, transparentShown,
     CHART_ROWS_MARGIN, LARGE_LIFT, SMALL_SPREAD_MAX, TREND_MIN_HEIGHT, TREND_GAP, REFRESH_TITLE, REFRESH_SYMBOL, REFRESH_FONT, REFRESH_ROW, REFRESH_GAP, trendChrome, SIZE_CONTENT, paceText, sanitizeHistory, sparkLines, trendWindows, clockText, widgetSize, PADDING, drawnJunction,
     projectionOf, barSegmentsAt, barPieces, freshnessOf, resetShort, rowMark, SCALES, WARN_MARK, BAR_COLORS, PROVIDER_ORDER, NOT_AVAILABLE, trendDrawOrder, lineHeight, subHeight, rowHeightOf, FRESH_COLORS, fitRows, groupHeight, thinPoints, paceOf, visibleRows, sanitizeBoundaries, layoutGroups, rowRank, trendSeries, timerWidth, remainingText, trendY, TREND_HOURS, weekRange, dayStarts, trendX, WEEKDAYS, resetTimes, cycleEnd, scopeName, RESET_MARK, limitLifted, clipSegment, paceGuide, forecastSegment, trendMarks,
