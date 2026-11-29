@@ -5,7 +5,7 @@ import Foundation
 import XCTest
 @testable import HeadroomKit
 
-private func zone(_ f: JSON) throws -> TimeZone {
+private func zoneOf(_ f: JSON) throws -> TimeZone {
     try XCTUnwrap(TimeZone(identifier: try XCTUnwrap(f["time_zone"]?.string)))
 }
 
@@ -25,7 +25,7 @@ private func seriesOf(_ c: JSON, _ now: Double) -> [(String, [TrendPoint])] {
 final class WeekTests: XCTestCase {
     func testTheChartIsTheWidgets() throws {
         let f = try fixture()
-        let tz = try zone(f)
+        let tz = try zoneOf(f)
         let (w, h) = try chartSize(f)
         let charts = try XCTUnwrap(f["charts"]?.array)
         XCTAssertGreaterThan(charts.count, 20)
@@ -40,18 +40,18 @@ final class WeekTests: XCTestCase {
 
     func testTheSeriesAreTakenAsTheWidgetTakesThem() throws {
         let f = try fixture()
-        let tz = try zone(f)
+        let tz = try zoneOf(f)
         let now = parseTimeForTest(f["views"]?.array?.first?["shown"]?.array?.first?["now"]?.string, zone: tz)
         for c in try XCTUnwrap(f["histories"]?.array) {
             let got = sanitizeHistory(c["body"] ?? .null, provider: "claude", now: now)
-            let json: Any = got.map { $0.map(\.json) as Any } ?? NSNull()
+            let json: Any = got.map { list in list.map { $0.json } as Any } ?? NSNull()
             if let d = diff(toJSON(json), c["points"] ?? .null, c["name"]?.string ?? "?") { XCTFail(d) }
         }
     }
 
     func testTheEventsAndTheHistoryAreTheWidgets() throws {
         let f = try fixture()
-        let tz = try zone(f)
+        let tz = try zoneOf(f)
         let now = parseTimeForTest(f["views"]?.array?.first?["shown"]?.array?.first?["now"]?.string, zone: tz)
         for c in try XCTUnwrap(f["events"]?.array) {
             let name = c["name"]?.string ?? "?"
@@ -75,7 +75,7 @@ final class WeekTests: XCTestCase {
 
     func testTheSampleHasTheWidgetsSeries() throws {
         let f = try fixture()
-        let tz = try zone(f)
+        let tz = try zoneOf(f)
         let (w, h) = try chartSize(f)
         let three = try XCTUnwrap(f["charts"]?.array).filter { $0["name"]?.string == "demo three" }
         XCTAssertEqual(three.count, 2)

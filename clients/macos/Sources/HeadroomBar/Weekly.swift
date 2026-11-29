@@ -42,11 +42,19 @@ private struct Wait {
     var busy = false
 }
 
-/** Used on the main thread only (but for the epoch) */
+/** Used on the main thread only, but for the epoch and what was read (under its lock: the settings let it go as they change) */
 enum Weekly {
     private static var waits: [String: Wait] = [:]
-    /** What was read, and the settings' generation it was read for (only the generation in use is kept) */
+    /** What was read, and the settings' generation it was read for (only the generation in use is kept). Under gotLock, which is
+     * taken after the app's lock, never the other way */
     private static var got: (generation: UInt64, read: Read)?
+    private static let gotLock = NSLock()
+
+    private static func withGot<R>(_ f: (inout (generation: UInt64, read: Read)?) -> R) -> R {
+        gotLock.lock()
+        defer { gotLock.unlock() }
+        return f(&got)
+    }
     /** Told when a read is over */
     static var onRead: (() -> Void)?
 
@@ -58,7 +66,9 @@ enum Weekly {
         }
         guard let (generation, settings, view) = job else { return }
         // What was read for other settings is not shown again: it goes at once
-        if let g = got, g.generation != generation { got = nil }
+        withGot { got in
+            if let g = got, g.generation != generation { got = nil }
+        }
         let base = settings.url
         // Under way, or not yet time (a wait holds for new settings on the same server too)
         var wait = waits[base] ?? Wait()
@@ -85,7 +95,11 @@ enum Weekly {
                     for (p, boundary, body) in bodies {
                         if let points = sanitizeHistory(body, provider: p, now: now) { series.append((p, boundary, points)) }
                     }
-                    Weekly.got = (generation, Read(series: series, events: events))
+                    let read = Read(series: series, events: events)
+                    // Never over a read for newer settings
+                    Weekly.withGot { got in
+                        if !(got.map { $0.generation > generation } ?? false) { got = (generation, read) }
+                    }
                 case .failure:
                     wait.schedule.failed(mono)
                 }
@@ -129,13 +143,19 @@ enum Weekly {
     /** What was read for the settings in use: the series drawn with this view (same boundaries) and the events (nil: not read) */
     static func shown(_ app: AppState, _ view: View) -> ([(String, [TrendPoint])], Events?) {
         let generation = app.with { $0.mode == .live ? $0.generation : nil }
-        guard let g = got, g.generation == generation else {
+        let kept = withGot { got -> (generation: UInt64, read: Read)? in
             // Read for other settings: let go
-            got = nil
-            return ([], nil)
+            if let g = got, g.generation != generation { got = nil }
+            return got
         }
+        guard let g = kept, g.generation == generation else { return ([], nil) }
         let series = g.read.series.filter { view.boundary($0.provider) == $0.boundary }.map { ($0.provider, $0.points) }
         return (series, g.read.events)
+    }
+
+    /** The settings changed: what was read for them goes at once (on any thread; called under the app's lock) */
+    static func forget() {
+        withGot { $0 = nil }
     }
 
     /** The window closed: a read under way stops before its next request */
