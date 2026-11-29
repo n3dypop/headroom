@@ -687,6 +687,9 @@ const out = {
   reminders: plans,
   alerts: alertCases,
   account_marks: ["", "#0", "2026-11-16T13:05:00.000Z#12", null].map((b) => ({ boundary: b, mark: lib.accountMark(b) })),
+  // The samples the widget offers (name and title, in its order), and what it says over values it saved before (the cached note)
+  demo_scenarios: lib.DEMO_SCENARIOS.map(({ name, title }) => ({ name, title })),
+  cached_notes: [at(-25), at(-0.4), at(-90), at(-3 * 1440 - 7), "", "later"].map((saved) => ({ saved_at: saved, now: NOW.toISOString(), note: lib.cachedNote(saved, NOW) })),
   // The widget accepts the client-only ones (no bound on the number of limits; numbers and strings JSON.parse takes)
   refused: bad.map(({ name, body: raw, clientOnly }) => {
     if (!clientOnly && lib.sanitizeView(JSON.parse(JSON.stringify(raw))) !== null) throw new Error(`the widget accepts "${name}"`);
