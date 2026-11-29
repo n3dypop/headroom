@@ -623,13 +623,14 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
    - **Add it:** with `Headroom.app` in `/Applications` and opened once, choose **Edit Widgets** (right-click the desktop, or open
      Notification Center) and pick **Headroom**.
    - **What it reads:** it never contacts the server and holds no token. It shows what the app last read, from
-     `~/Library/Application Support/Headroom/widget.json`, which the app writes whenever what it shows changes (without the token
-     or the server's address). The widget runs in its own sandbox and may only read that folder, so the icons above appear in it
-     too.
-   - **Limits:** it shows the default providers (it takes no parameter), and a click opens the app. The large chart draws usage
-     lines only after the app's Overview has read the weekly series. New values can take up to 15 minutes to appear, since macOS
-     limits how often a widget is redrawn. While the app isn't running or can't read the server, the widget says **Can't update**
-     with the age of its values; before a server is set it says **Open Headroom to connect**; the sample is marked **Demo**.
+     `~/Library/Application Support/Headroom/widget.json`, which the app writes when what the widget shows changes (without the
+     token, the server's address or the PCs' names). The widget runs in its own sandbox and may read only that file and the
+     `icons/` folder beside it (not the app's settings), so the icons above appear in it too. While a large widget is placed, the
+     app also reads the weekly series for its chart, at most every 5 minutes, as the Overview does.
+   - **Limits:** it shows the default providers (it takes no parameter), and a click opens the app. New values can take up to 15
+     minutes to appear, since macOS limits how often a widget is redrawn. When the app can't read the server, or hasn't read it
+     for 20 minutes (it isn't running), the widget says **Can't update** with the age of its values; before a server is set it says
+     **Open Headroom to connect**; the sample is marked **Demo**.
 8. **Remove it:** in **Settings**, turn off starting at login and choose **Remove token** (or delete the `headroom-desktop` items in
    Keychain Access), then choose **Quit Headroom** and delete `Headroom.app` and `~/Library/Application Support/Headroom/`. Remove its line from `TOKENS` on the server too.
 
