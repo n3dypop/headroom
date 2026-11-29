@@ -137,6 +137,14 @@ fn fetch(url: &str, token: &str, view: &View, open: &dyn Fn() -> bool) -> Result
             return Err(ReadError::NotSetUp);
         }
         let body = crate::server::read_history(url, token, p)?;
+        // An answer without its boundary stamp isn't what the server sends; one under another account is left out
+        if body
+            .get("boundary")
+            .and_then(serde_json::Value::as_str)
+            .is_none()
+        {
+            return Err(ReadError::BadBody);
+        }
         if !week::same_account(view, p, &body) {
             continue;
         }

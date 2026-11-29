@@ -149,6 +149,8 @@ enum Weekly {
             if !wanted() { return .failure(.notSetUp) }
             switch readHistory(base: base, token: token, provider: p) {
             case .success(let body):
+                // An answer without its boundary stamp isn't what the server sends; one under another account is left out
+                if body["boundary"]?.string == nil { return .failure(.badBody) }
                 if sameAccount(view, p, body) { bodies.append((p, boundary, body)) }
             case .failure(let e): return .failure(e)
             }
