@@ -5,10 +5,13 @@ import Foundation
 
 private let MINUTE = 60_000.0
 
+/** A time `minutes` from now in whole seconds, as the server writes it ("2026-11-16T13:05:00.000Z"); no formatter is made */
 private func at(_ now: Double, _ minutes: Double) -> String {
-    let f = ISO8601DateFormatter()
-    f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return f.string(from: Date(timeIntervalSince1970: ((now + minutes * MINUTE) / 1000).rounded(.down)))
+    let seconds = Int(((now + minutes * MINUTE) / 1000).rounded(.down))
+    let day = Int((Double(seconds) / 86_400).rounded(.down))
+    let rest = seconds - day * 86_400
+    let (y, m, d) = civilFromDays(day)
+    return String(format: "%04d-%02d-%02dT%02d:%02d:%02d.000Z", y, m, d, rest / 3600, rest % 3600 / 60, rest % 60)
 }
 
 private struct W {

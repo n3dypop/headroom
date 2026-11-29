@@ -238,15 +238,16 @@ private func weekday(_ day: Int) -> Int {
     ((day % 7) + 7 + 4) % 7
 }
 
-/** A day's month (1 to 12) and day of the month (proleptic Gregorian) */
-private func monthDay(_ day: Int) -> (Int, Int) {
+/** A day's year, month (1 to 12) and day of the month (proleptic Gregorian) */
+func civilFromDays(_ day: Int) -> (Int, Int, Int) {
     let z = day + 719_468
     let era = (z >= 0 ? z : z - 146_096) / 146_097
     let doe = z - era * 146_097
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
     let mp = (5 * doy + 2) / 153
-    return (mp < 10 ? mp + 3 : mp - 9, doy - (153 * mp + 2) / 5 + 1)
+    let month = mp < 10 ? mp + 3 : mp - 9
+    return (yoe + era * 400 + (month <= 2 ? 1 : 0), month, doy - (153 * mp + 2) / 5 + 1)
 }
 
 /** This week's days in local time: Sunday 00:00 to the next Sunday 00:00 (8 times; a day may be 23 or 25 hours) */
@@ -272,7 +273,7 @@ public func dayLabel(_ ms: Double, _ now: Double, _ tz: TimeZone) -> String {
     let diff = jsRound((midnight(today, tz) - midnight(day, tz)) / DAY_MS)
     if diff == 0 { return "Today" }
     if diff == 1 { return "Yesterday" }
-    let (month, date) = monthDay(day)
+    let (_, month, date) = civilFromDays(day)
     return "\(WEEKDAYS[weekday(day)]), \(MONTHS[month - 1]) \(date)"
 }
 

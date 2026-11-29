@@ -2,39 +2,57 @@
 // shown and can be seen, in live mode with a view, off the main thread (the view's read is not held up), on a schedule of their own
 // like the view's (5 minutes after a read; longer after failures in a row), which outlives the window, so closing and opening it
 // again never reads sooner. What was read (a few kilobytes) is kept for the settings it was read for, so the window opened again
-// within the wait shows it; a read under way when the window closes stops before its next request. A series is kept with the
-// account boundary it was read under, so one read under another account is never drawn with the view.
+// within the wait shows it. Before each request the read checks it is still wanted (the window open, the Overview shown and seen,
+// the same settings); a read stopped there, a failed request or an answer that isn't one fails the whole read, which keeps what
+// was shown and waits longer. A series is kept with the account boundary it was read under, so one read under another account is
+// never drawn with the view.
 
 import Foundation
 import HeadroomKit
 
-/** What was read: each provider's series with the boundary it was read under, and the events (nil: they couldn't be read) */
+/** What was read: each provider's series with the boundary it was read under, and the events (the last 30) */
 private struct Read {
     var series: [(provider: String, boundary: String, points: [TrendPoint])]
-    var events: Events?
+    var events: Events
 }
 
-/** Moves on when the window closes: a read under way stops before its next request (read on the reading queue too) */
-private final class Epoch {
+/** Whether the Overview can take a read: the window's epoch (it moves on when the window closes) and whether the Overview is shown
+ * and can be seen. Read on the reading queue too */
+private final class Gate {
     private let lock = NSLock()
-    private var value: UInt64 = 0
+    private var epoch: UInt64 = 0
+    private var seen = false
 
     var current: UInt64 {
         lock.lock()
         defer { lock.unlock() }
-        return value
+        return epoch
     }
 
-    func next() {
+    /** The Overview is shown and can be seen, in the window of this epoch */
+    func open(_ at: UInt64) -> Bool {
         lock.lock()
-        value += 1
+        defer { lock.unlock() }
+        return seen && epoch == at
+    }
+
+    func set(seen now: Bool) {
+        lock.lock()
+        seen = now
+        lock.unlock()
+    }
+
+    func close() {
+        lock.lock()
+        epoch += 1
+        seen = false
         lock.unlock()
     }
 }
 
 /** The reads, one at a time */
 private let queue = DispatchQueue(label: "Headroom weekly")
-private let open = Epoch()
+private let gate = Gate()
 
 /** A server's own wait and whether a read of it is under way (moving to another server and back keeps them) */
 private struct Wait {
@@ -42,7 +60,7 @@ private struct Wait {
     var busy = false
 }
 
-/** Used on the main thread only, but for the epoch and what was read (under its lock: the settings let it go as they change) */
+/** Used on the main thread only, but for the gate and what was read (under its lock: the settings let it go as they change) */
 enum Weekly {
     private static var waits: [String: Wait] = [:]
     /** What was read, and the settings' generation it was read for (only the generation in use is kept). Under gotLock, which is
@@ -59,6 +77,11 @@ enum Weekly {
     }
     /** Told when a read is over */
     static var onRead: (() -> Void)?
+
+    /** Whether the Overview is shown and can be seen (a read under way stops before its next request when it is not) */
+    static func setSeen(_ seen: Bool) {
+        gate.set(seen: seen)
+    }
 
     /** Reads when the schedule allows it and no read is under way. Live mode with a view only */
     static func want(_ app: AppState) {
@@ -77,27 +100,24 @@ enum Weekly {
         if wait.busy || !wait.schedule.mayRead(monoMs()) { return }
         wait.busy = true
         waits[base] = wait
-        let epoch = open.current
+        let epoch = gate.current
+        // Still wanted: the window open, the Overview shown and seen, and the settings the read started for
+        let wanted = { gate.open(epoch) && app.with { $0.mode == .live && $0.generation == generation } }
         queue.async {
-            let result: Result<(Events?, [(String, String, JSON)]), ReadError> = app.keep.read(settings)
-                .map { Weekly.fetch(base, $0, view, epoch) } ?? .failure(.notSetUp)
+            let result: Result<(JSON, [(String, String, JSON)]), ReadError> = app.keep.read(settings)
+                .map { Weekly.fetch(base, $0, view, wanted) } ?? .failure(.notSetUp)
             DispatchQueue.main.async {
+                // The series' times are read here: reading them may use the time zone the screen's models set
+                let read = result.flatMap { Weekly.check($0.0, $0.1) }
                 var wait = Weekly.waits[base] ?? Wait()
                 wait.busy = false
                 let mono = monoMs()
                 // Kept only for the settings still in use
                 let current = app.with { $0.mode == .live ? $0.generation : nil }
-                switch result {
-                case .success(let (events, bodies)):
+                switch read {
+                case .success(let read):
                     wait.schedule.succeeded(mono)
                     guard current == generation else { break }
-                    // The series' times are read here: reading them may use the time zone the screen's models set
-                    let now = Double(nowMs())
-                    var series: [(provider: String, boundary: String, points: [TrendPoint])] = []
-                    for (p, boundary, body) in bodies {
-                        if let points = sanitizeHistory(body, provider: p, now: now) { series.append((p, boundary, points)) }
-                    }
-                    let read = Read(series: series, events: events)
                     // Never for settings changed since, nor over a read for newer settings
                     Weekly.withGot { got in
                         let newer = got.map { $0.generation > generation } ?? false
@@ -112,35 +132,42 @@ enum Weekly {
         }
     }
 
-    /** The events, and the series' answers of the providers the details show that have a weekly limit and a known boundary. A
-     * failed request (the server busy, not reached, ...) fails the read, so the wait grows; one that the window's closing stopped,
-     * too */
-    private static func fetch(_ base: String, _ token: String, _ view: View, _ epoch: UInt64)
-        -> Result<(Events?, [(String, String, JSON)]), ReadError> {
-        if open.current != epoch { return .failure(.notSetUp) }
-        let events: Events?
+    /** The events' answer, and the series' answers of the providers the details show that have a weekly limit and a known boundary
+     * (one read under another account than the view's is left out). A failed request (the server busy, not reached, ...) fails the
+     * read, so the wait grows; one that was no longer wanted, too */
+    private static func fetch(_ base: String, _ token: String, _ view: View, _ wanted: () -> Bool)
+        -> Result<(JSON, [(String, String, JSON)]), ReadError> {
+        if !wanted() { return .failure(.notSetUp) }
+        let events: JSON
         switch readEvents(base: base, token: token) {
-        case .success(let body):
-            // Only the last 30 are shown
-            events = sanitizeEvents(body).map { all -> Events in
-                var last = all
-                last.events = Array(all.events.suffix(30))
-                return last
-            }
+        case .success(let body): events = body
         case .failure(let e): return .failure(e)
         }
         var bodies: [(String, String, JSON)] = []
         for p in weeklyProviders(view) {
             guard let boundary = view.boundary(p) else { continue }
-            if open.current != epoch { return .failure(.notSetUp) }
+            if !wanted() { return .failure(.notSetUp) }
             switch readHistory(base: base, token: token, provider: p) {
             case .success(let body):
-                // Read under another account than the view's: not drawn with it
                 if sameAccount(view, p, body) { bodies.append((p, boundary, body)) }
             case .failure(let e): return .failure(e)
             }
         }
         return .success((events, bodies))
+    }
+
+    /** The answers checked as the widget checks them: one that isn't what the server sends fails the whole read */
+    private static func check(_ events: JSON, _ bodies: [(String, String, JSON)]) -> Result<Read, ReadError> {
+        guard var all = sanitizeEvents(events) else { return .failure(.badBody) }
+        // Only the last 30 are shown
+        all.events = Array(all.events.suffix(30))
+        let now = Double(nowMs())
+        var series: [(provider: String, boundary: String, points: [TrendPoint])] = []
+        for (p, boundary, body) in bodies {
+            guard let points = sanitizeHistory(body, provider: p, now: now) else { return .failure(.badBody) }
+            series.append((p, boundary, points))
+        }
+        return .success(Read(series: series, events: all))
     }
 
     /** What was read for the settings in use: the series drawn with this view (same boundaries) and the events (nil: not read),
@@ -168,7 +195,7 @@ enum Weekly {
 
     /** The window closed: a read under way stops before its next request */
     static func close() {
-        open.next()
+        gate.close()
         onRead = nil
     }
 }

@@ -306,6 +306,8 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     /** Every 30 seconds while the Overview is shown and can be seen; nothing otherwise */
     private func setTicker() {
         let wanted = page == .overview && canBeSeen
+        // A read of the Overview's series and events stops before its next request while it isn't
+        Weekly.setSeen(wanted)
         if wanted == (ticker != nil) { return }
         ticker?.invalidate()
         ticker = nil
