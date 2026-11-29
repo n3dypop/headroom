@@ -1565,6 +1565,8 @@ impl Notch {
                 }
             }
             T_TICK => {
+                // The update check, when it is due (it asks off this thread)
+                crate::update::tick(false);
                 // A leave Windows didn't report (watching it couldn't be asked for): the pointer is looked for here
                 if !self.pinned && self.fold.to > 0.0 && self.fold_at.is_none() && !self.tracking {
                     let mut at = POINT::default();

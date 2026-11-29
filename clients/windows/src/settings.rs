@@ -70,6 +70,8 @@ const ID_FOLD_LABEL: i32 = 72;
 const ID_FOLD: i32 = 73;
 const ID_FULL: i32 = 74;
 const ID_STARTUP: i32 = 75;
+const ID_UPDATES: i32 = 76;
+const ID_UPDATES_HINT: i32 = 77;
 // Notifications
 const ID_NOTIFY_LABEL: i32 = 80;
 const ID_ALERTS: i32 = 81;
@@ -340,6 +342,7 @@ fn load_prefs(dlg: HWND) {
     check(dlg, ID_FULL, p.hide_fullscreen);
     check(dlg, ID_ALERTS, p.notify_alerts);
     check(dlg, ID_REMINDERS, p.notify_reminders);
+    check(dlg, ID_UPDATES, p.check_updates);
     fill_named(
         dlg,
         ID_SAMPLE,
@@ -428,6 +431,7 @@ fn prefs_shown(dlg: HWND) -> Prefs {
         hide_fullscreen: checked(dlg, ID_FULL),
         notify_alerts: checked(dlg, ID_ALERTS),
         notify_reminders: checked(dlg, ID_REMINDERS),
+        check_updates: checked(dlg, ID_UPDATES),
         demo_scenario: selected(
             dlg,
             ID_SAMPLE,
@@ -537,7 +541,9 @@ fn command(dlg: HWND, id: i32, code: u32) {
         {
             take_prefs(dlg, true)
         }
-        ID_BACKDROP | ID_MOTION | ID_FULL | ID_ALERTS | ID_REMINDERS if code == BN_CLICKED => {
+        ID_BACKDROP | ID_MOTION | ID_FULL | ID_ALERTS | ID_REMINDERS | ID_UPDATES
+            if code == BN_CLICKED =>
+        {
             take_prefs(dlg, true)
         }
         _ if ID_ALT.contains(&id) && code == BN_CLICKED => take_prefs(dlg, true),
@@ -831,6 +837,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     ID_ALERTS_HINT,
                     ID_REMINDERS_HINT,
                     ID_NOTIFY_HINT,
+                    ID_UPDATES_HINT,
                     ID_POS_TOP,
                     ID_POS_MID,
                     ID_POS_BOTTOM,
@@ -1283,6 +1290,13 @@ fn controls() -> Vec<Control> {
             "Start Headroom when you sign in to Windows",
             ID_STARTUP,
             (X, 190, CW, 22),
+            4,
+        ),
+        check("Check for new versions", ID_UPDATES, (X, 220, CW, 22), 4),
+        label(
+            "Asks GitHub once a day which version is the newest; nothing else is sent.",
+            ID_UPDATES_HINT,
+            (X + 24, 244, CW - 24, 34),
             4,
         ),
         // Notifications

@@ -66,6 +66,8 @@ pub struct Prefs {
     pub notify_reminders: bool,
     /// The sample shown when the sample is chosen instead of the server (one of the widget's, by name)
     pub demo_scenario: &'static str,
+    /// Asks GitHub once a day whether a newer version is out (off unless chosen)
+    pub check_updates: bool,
 }
 
 impl Default for Prefs {
@@ -85,6 +87,7 @@ impl Default for Prefs {
             notify_alerts: true,
             notify_reminders: true,
             demo_scenario: crate::demo::DEFAULT,
+            check_updates: false,
         }
     }
 }
@@ -169,6 +172,7 @@ impl Prefs {
                 .and_then(Value::as_str)
                 .and_then(crate::demo::scenario)
                 .unwrap_or(d.demo_scenario),
+            check_updates: flag("check_updates", d.check_updates),
         }
     }
 
@@ -191,6 +195,7 @@ impl Prefs {
         v.insert("notify_alerts".into(), self.notify_alerts.into());
         v.insert("notify_reminders".into(), self.notify_reminders.into());
         v.insert("demo_scenario".into(), self.demo_scenario.into());
+        v.insert("check_updates".into(), self.check_updates.into());
     }
 
     /** How much larger than normal the notch is drawn */
@@ -278,6 +283,7 @@ mod tests {
             notify_alerts: false,
             notify_reminders: false,
             demo_scenario: "offline",
+            check_updates: true,
         };
         let mut m = Map::new();
         m.insert("url".into(), "https://a.example".into());

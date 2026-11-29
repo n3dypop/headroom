@@ -22,6 +22,7 @@ mod settings;
 mod startup;
 mod theme;
 mod tray;
+mod update;
 mod week;
 mod weekly;
 
@@ -318,10 +319,16 @@ pub fn prefs() -> prefs::Prefs {
 /** Takes new prefs and shows them; with `write`, also writes them to the settings file (with the server and the token as they
  * are). When the file can't be written they are still shown, until the app ends, and the error says so */
 pub fn set_prefs(p: prefs::Prefs, write: bool) -> Result<(), String> {
-    let saved = {
+    let turned_on = p.check_updates;
+    let (saved, was_on) = {
         let mut i = inner();
-        apply_prefs(&mut i, &OsKeep, p, write)
+        let was_on = i.settings.prefs.check_updates;
+        (apply_prefs(&mut i, &OsKeep, p, write), was_on)
     };
+    // The update check turned on: asked at once (unless asked within the hour); turned off: nothing more is told
+    if turned_on != was_on {
+        update::tick(turned_on);
+    }
     notch::post_place();
     // The notifications' switches may have changed: the reminders planned again
     notch::post_state();
@@ -676,6 +683,8 @@ fn main() -> windows::core::Result<()> {
     // A Run value from an earlier version gets the restart after a crash (before Settings can be opened to change it)
     startup::update();
     tray::create()?;
+    // The update check, when chosen and a day has passed since the last
+    update::tick(false);
     notch::create(pinned)?;
     std::thread::spawn(move || reader(rx));
     // First run with nothing set: open Settings (development builds: also with HEADROOM_DESKTOP_SETTINGS=1, for checking it)
