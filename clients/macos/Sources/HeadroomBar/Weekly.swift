@@ -105,7 +105,11 @@ enum Weekly {
         switch readEvents(base: base, token: token) {
         case .success(let body):
             // Only the last 30 are shown
-            events = sanitizeEvents(body).map { Events(lastSeq: $0.lastSeq, oldestSeq: $0.oldestSeq, events: Array($0.events.suffix(30))) }
+            events = sanitizeEvents(body).map { all -> Events in
+                var last = all
+                last.events = Array(all.events.suffix(30))
+                return last
+            }
         case .failure(let e): return .failure(e)
         }
         var bodies: [(String, String, JSON)] = []
