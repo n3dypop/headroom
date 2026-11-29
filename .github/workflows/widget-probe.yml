@@ -23,6 +23,7 @@ jobs:
           persist-credentials: false
       - name: Probe
         run: |
+          set +e
           sw_vers
           run() { "$@" >/dev/null 2>&1 & p=$!; ( sleep 8; kill $p 2>/dev/null ) & k=$!; wait $p; echo "exit: $? (133 trap, 143 still running)"; kill $k 2>/dev/null || true; }
           probe() {
