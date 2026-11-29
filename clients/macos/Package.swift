@@ -16,7 +16,15 @@ let package = Package(
         .target(name: "HeadroomKit"),
         .executableTarget(name: "HeadroomBar", dependencies: ["HeadroomKit"]),
         .target(name: "HeadroomWidgetUI", dependencies: ["HeadroomKit"]),
-        .executableTarget(name: "HeadroomWidget", dependencies: ["HeadroomKit", "HeadroomWidgetUI"]),
+        // An app extension starts in Foundation's NSExtensionMain, as Xcode links one: it tells ExtensionFoundation what kind of
+        // extension runs (macOS stops one that starts in its own main with "Unrecognized extension type"), then calls the main
+        // WidgetKit's @main makes, which stays exported for it
+        .executableTarget(
+            name: "HeadroomWidget", dependencies: ["HeadroomKit", "HeadroomWidgetUI"],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain", "-Xlinker", "-exported_symbol", "-Xlinker", "_main"]),
+            ]
+        ),
         .executableTarget(name: "WidgetShots", dependencies: ["HeadroomKit", "HeadroomWidgetUI"]),
         .testTarget(name: "HeadroomKitTests", dependencies: ["HeadroomKit"]),
     ]

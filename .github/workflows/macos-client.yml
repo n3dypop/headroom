@@ -83,7 +83,9 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$wplist")" = 'XPC!'
           test "$(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$wplist")" = com.apple.widgetkit-extension
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$wplist")" = "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
-          # Its entry point is its own main (WidgetKit's, from @main), and it links WidgetKit
+          # It starts in Foundation's NSExtensionMain, as an app extension must, which then calls its main (WidgetKit's, from @main);
+          # and it links WidgetKit
+          nm -m "$appex/Contents/MacOS/HeadroomWidget" | grep '(undefined) external _NSExtensionMain (from Foundation)' > /dev/null
           nm -gU "$appex/Contents/MacOS/HeadroomWidget" | grep -q ' _main$'
           otool -L "$appex/Contents/MacOS/HeadroomWidget" | grep -q 'WidgetKit.framework'
           # Signed with its sandbox and only the read-only exception for widget.json and the icons folder (no network, nothing else)
