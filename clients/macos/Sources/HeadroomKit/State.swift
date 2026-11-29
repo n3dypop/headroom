@@ -117,6 +117,16 @@ public struct KeptItem: Equatable {
     public let slot: UInt64
 }
 
+/** What Remove token did */
+public enum Removal: Equatable {
+    /** The token is forgotten and its item deleted */
+    case gone
+    /** Forgotten, but an item stayed in the keychain (it couldn't be deleted; it is never read again) */
+    case kept
+    /** There was no token to remove */
+    case nothing
+}
+
 public struct State {
     public var settings = Settings()
     /** Removed tokens' items that couldn't be deleted: Remove token tries them again while the app runs */
@@ -174,14 +184,13 @@ public struct State {
         apply(try State.persist(settings: settings, hasToken: hasToken, url: url, token: token, demo: demo, keep: keep))
     }
 
-    /** Forgets the token: persist, then apply. Whether its item stayed in the keychain (it couldn't be deleted, but is never read
-     * again) */
+    /** Forgets the token: persist, then apply */
     @discardableResult
-    public mutating func removeToken(keep: Keep) throws -> Bool {
+    public mutating func removeToken(keep: Keep) throws -> Removal {
         let saved = try State.persistRemoval(settings: settings, kept: keptItems, keep: keep)
         apply(saved)
         keptItems = saved.kept
-        return !saved.kept.isEmpty
+        return saved.removal
     }
 
     /** A save written to the keychain and the settings file, to be applied to the state */
@@ -193,7 +202,8 @@ public struct State {
         public let hasToken: Bool
         /** A removal's: the items that couldn't be deleted (the old token's, and ones left before) */
         public var kept: [KeptItem] = []
-        public var left: Bool { !kept.isEmpty }
+        /** A removal's outcome */
+        public var removal = Removal.gone
     }
 
     /** Writes a save to the keychain and the settings file (no state is touched: this can take its time, outside any lock) */
@@ -254,6 +264,7 @@ public struct State {
         if old.tokenSlot != 0 { all.append(KeptItem(origin: old.url, slot: old.tokenSlot)) }
         var saved = Saved(old: old, next: next, newEntry: false, hasToken: false)
         saved.kept = all.filter { !gone($0) }
+        saved.removal = all.isEmpty ? .nothing : saved.kept.isEmpty ? .gone : .kept
         return saved
     }
 

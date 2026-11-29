@@ -144,6 +144,8 @@ thread_local! {
     /** The window's background and the fields' (in the dark) */
     static BRUSHES: Cell<(isize, isize, isize)> = const { Cell::new((0, 0, 0)) };
     static PAGE: Cell<usize> = const { Cell::new(0) };
+    /** Headroom's window is minimized (restoring it fits it to its screen again) */
+    static MINIMIZED: Cell<bool> = const { Cell::new(false) };
     /** The screens' device names, in the order of the screen list ("" for automatic) */
     static SCREENS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /** Which of ALT_PROVIDERS has a second icon now (the others' choices are kept as they are, not shown) */
@@ -470,12 +472,14 @@ fn command(dlg: HWND, id: i32, code: u32) {
             }
         }
         ID_REMOVE if code == BN_CLICKED => match crate::remove_token() {
-            Ok(left) => {
+            Ok(done) => {
                 load(dlg);
                 set_text(
                     dlg,
                     ID_STATUS,
-                    if left {
+                    if done == crate::Removed::Nothing {
+                        "There is no token to remove."
+                    } else if done == crate::Removed::Kept {
                         "Token removed. Its entry couldn't be deleted (it is never read): remove the headroom-desktop one in Credential Manager."
                     } else {
                         "Token removed."
@@ -848,6 +852,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 if let Some(o) = overview() {
                     let seen = wp.0 as u32 != SIZE_MINIMIZED && PAGE.with(Cell::get) == OVERVIEW;
                     crate::details::shown(o, seen);
+                }
+                // Restored: fitted to its screen again (the screens or the work area may have changed meanwhile)
+                let was = MINIMIZED.with(|m| m.replace(wp.0 as u32 == SIZE_MINIMIZED));
+                if was && wp.0 as u32 == SIZE_RESTORED {
+                    refit(hwnd, false);
                 }
                 DefWindowProcW(hwnd, msg, wp, lp)
             }

@@ -153,14 +153,14 @@ final class AppState {
 
     /** Removes the token on the settings queue; `done` gets what went wrong, or whether an item stayed in the keychain, on the main
      * thread */
-    func removeToken(done: @escaping (SaveError?, Bool) -> Void) {
+    func removeToken(done: @escaping (SaveError?, Removal) -> Void) {
         saving.async { [self] in
             let outcome: SaveError?
-            var left = false
+            var removal = Removal.gone
             do {
                 let (settings, kept) = with { ($0.settings, $0.keptItems) }
                 let saved = try State.persistRemoval(settings: settings, kept: kept, keep: keep)
-                left = saved.left
+                removal = saved.removal
                 with { s in
                     s.apply(saved)
                     s.keptItems = saved.kept
@@ -177,9 +177,9 @@ final class AppState {
                 outcome = SaveError("Couldn't remove the token")
             }
             nudge()
-            let stayed = left
+            let did = removal
             DispatchQueue.main.async {
-                done(outcome, stayed)
+                done(outcome, did)
                 self.onChange?()
             }
         }

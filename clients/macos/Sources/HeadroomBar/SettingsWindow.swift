@@ -761,15 +761,18 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     }
 
     @objc private func removeClicked() {
-        app.removeToken { [weak self] error, left in
+        app.removeToken { [weak self] error, removal in
             guard let self else { return }
             if let error {
                 self.status.stringValue = error.text
             } else {
                 self.load()
-                self.status.stringValue = left
-                    ? "Token removed. Its item couldn't be deleted (it is never read): remove the headroom-desktop one in Keychain Access."
-                    : "Token removed."
+                switch removal {
+                case .nothing: self.status.stringValue = "There is no token to remove."
+                case .kept:
+                    self.status.stringValue = "Token removed. Its item couldn't be deleted (it is never read): remove the headroom-desktop one in Keychain Access."
+                case .gone: self.status.stringValue = "Token removed."
+                }
             }
         }
     }

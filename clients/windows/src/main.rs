@@ -265,8 +265,19 @@ fn apply_prefs(
     written
 }
 
-/** Forgets the token; whether its entry stayed in the credential store (it couldn't be deleted, but is never read again) */
-pub fn remove_token() -> Result<bool, String> {
+/** What Remove token did */
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removed {
+    /** The token is forgotten and its entry deleted */
+    Gone,
+    /** Forgotten, but an entry stayed in the credential store (it couldn't be deleted; it is never read again) */
+    Kept,
+    /** There was no token to remove */
+    Nothing,
+}
+
+/** Forgets the token */
+pub fn remove_token() -> Result<Removed, String> {
     let mut i = inner();
     let left = apply_remove(&mut i, &OsKeep)?;
     drop(i);
@@ -386,9 +397,12 @@ fn apply_save(
     Ok(())
 }
 
-/** Forgets the token: the settings stop naming it first, then its entry goes (tried twice), and an entry an earlier removal left
- * is tried again. Whether an entry stayed */
-fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<bool, String> {
+/** Forgets the token: the settings stop naming it first, then its entry goes (tried twice), and the entries earlier removals left
+ * (while the app ran) are tried again */
+fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<Removed, String> {
+    if i.settings.token_slot == 0 && i.left.is_empty() {
+        return Ok(Removed::Nothing);
+    }
     let gone = |e: &(String, u64)| keep.delete(&e.0, e.1).is_ok() || keep.delete(&e.0, e.1).is_ok();
     if i.settings.token_slot != 0 {
         let settings = Settings {
@@ -402,7 +416,11 @@ fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<bool, String> {
         i.start_over();
     }
     i.left.retain(|e| !gone(e));
-    Ok(!i.left.is_empty())
+    Ok(if i.left.is_empty() {
+        Removed::Gone
+    } else {
+        Removed::Kept
+    })
 }
 
 pub fn quit() {
@@ -759,15 +777,17 @@ mod tests {
         let mut i = Inner::default();
         apply_save(&mut i, &keep, A, Some("one".into()), false).unwrap();
         keep.fail_delete.set(true);
-        assert!(
+        assert_eq!(
             apply_remove(&mut i, &keep).unwrap(),
+            Removed::Kept,
             "told that the entry stayed"
         );
         assert_eq!(used(&i, &keep), (None, None));
         // Asked again: still there, then gone once it can be deleted
-        assert!(apply_remove(&mut i, &keep).unwrap());
+        assert_eq!(apply_remove(&mut i, &keep).unwrap(), Removed::Kept);
         keep.fail_delete.set(false);
-        assert!(!apply_remove(&mut i, &keep).unwrap());
+        assert_eq!(apply_remove(&mut i, &keep).unwrap(), Removed::Gone);
+        assert_eq!(apply_remove(&mut i, &keep).unwrap(), Removed::Nothing);
         assert!(keep.entries.borrow().is_empty(), "the entry went");
         keep.fail_delete.set(true);
         keep.fail_write.set(true);
@@ -855,7 +875,11 @@ mod tests {
         // A new token, or the token removed and entered again: no sooner read
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap();
         assert!(!i.schedule.may_read(2));
-        assert!(!apply_remove(&mut i, &keep).unwrap(), "the entry went");
+        assert_eq!(
+            apply_remove(&mut i, &keep).unwrap(),
+            Removed::Gone,
+            "the entry went"
+        );
         apply_save(&mut i, &keep, A, Some("two".into()), false).unwrap();
         assert!(!i.schedule.may_read(2));
         // Away to B and back to A: A's wait is still there

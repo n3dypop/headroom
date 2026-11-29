@@ -127,20 +127,21 @@ final class StateTests: XCTestCase {
         var s = State()
         try s.save(url: A, token: "one", demo: false, keep: keep)
         keep.failDelete = true
-        XCTAssertTrue(try s.removeToken(keep: keep), "told that the item stayed")
+        XCTAssertEqual(try s.removeToken(keep: keep), .kept, "told that the item stayed")
         XCTAssertEqual(used(s, keep), [nil, nil])
-        // Asked again: still there, then gone once it can be deleted
-        XCTAssertTrue(try s.removeToken(keep: keep))
+        // Asked again: still there, then gone once it can be deleted, then nothing to remove
+        XCTAssertEqual(try s.removeToken(keep: keep), .kept)
         keep.failDelete = false
-        XCTAssertFalse(try s.removeToken(keep: keep))
+        XCTAssertEqual(try s.removeToken(keep: keep), .gone)
         XCTAssertTrue(s.keptItems.isEmpty)
+        XCTAssertEqual(try s.removeToken(keep: keep), .nothing)
     }
 
     func testRemovingTheTokenSaysItsItemWent() throws {
         let keep = FakeKeep()
         var s = State()
         try s.save(url: A, token: "one", demo: false, keep: keep)
-        XCTAssertFalse(try s.removeToken(keep: keep))
+        XCTAssertEqual(try s.removeToken(keep: keep), .gone)
     }
 
     func testTheWaitIsKeptPerServer() throws {
