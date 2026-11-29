@@ -73,7 +73,8 @@ struct EntryView: SwiftUI.View {
     let entry: Entry
 
     var body: some SwiftUI.View {
-        WidgetPageView(page: entry.page).widgetBackground()
+        // A click opens Headroom's window at the Overview (the app starts first when it isn't running)
+        WidgetPageView(page: entry.page).widgetBackground().widgetURL(WidgetLink.overview)
     }
 }
 
