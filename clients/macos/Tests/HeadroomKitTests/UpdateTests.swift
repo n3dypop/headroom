@@ -4,7 +4,7 @@ import Foundation
 import XCTest
 @testable import HeadroomKit
 
-private func release(_ tag: JSON, draft: JSON = .bool(false), prerelease: JSON = .bool(false)) -> JSON {
+private func answer(_ tag: JSON, draft: JSON = .bool(false), prerelease: JSON = .bool(false)) -> JSON {
     .object(["tag_name": tag, "draft": draft, "prerelease": prerelease, "html_url": .string("https://elsewhere.example/x")])
 }
 
@@ -29,12 +29,12 @@ final class UpdateTests: XCTestCase {
     }
 
     func testDraftsAndPreReleasesAreNotOffered() {
-        XCTAssertEqual(releaseVersion(release(.string("v1.2.3"))), Version(1, 2, 3))
+        XCTAssertEqual(releaseVersion(answer(.string("v1.2.3"))), Version(1, 2, 3))
         XCTAssertEqual(releaseVersion(.object(["tag_name": .string("v1.2.3")])), Version(1, 2, 3))
-        XCTAssertNil(releaseVersion(release(.string("v1.2.3"), draft: .bool(true))))
-        XCTAssertNil(releaseVersion(release(.string("v1.2.3"), prerelease: .bool(true))))
-        XCTAssertNil(releaseVersion(release(.number(1))))
-        XCTAssertNil(releaseVersion(release(.string("latest"))))
+        XCTAssertNil(releaseVersion(answer(.string("v1.2.3"), draft: .bool(true))))
+        XCTAssertNil(releaseVersion(answer(.string("v1.2.3"), prerelease: .bool(true))))
+        XCTAssertNil(releaseVersion(answer(.number(1))))
+        XCTAssertNil(releaseVersion(answer(.string("latest"))))
         XCTAssertNil(releaseVersion(.array([])))
     }
 
