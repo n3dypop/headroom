@@ -1194,6 +1194,7 @@ pub fn set_theme(hwnd: HWND) {
 
 /** Shown or hidden: the 30-second redraw runs only while it is shown */
 pub fn shown(hwnd: HWND, on: bool) {
+    crate::weekly::shown(on);
     unsafe {
         if on {
             SetTimer(Some(hwnd), T_AGES, 30_000, None);

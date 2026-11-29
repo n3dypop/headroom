@@ -10,7 +10,7 @@ use crate::schedule::Schedule;
 use crate::server::ReadError;
 use crate::week::{self, Event, Point, TREND_HOURS, TREND_WINDOW};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -43,6 +43,13 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /** Moves on when the window closes: a read under way stops before its next request, and what it read is not kept */
 static OPEN: AtomicU64 = AtomicU64::new(0);
+/** The Overview is shown (its page chosen, the window not minimized): a read stops before its next request when it isn't */
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/** The Overview was shown or hidden */
+pub fn shown(on: bool) {
+    SHOWN.store(on, Ordering::SeqCst);
+}
 
 /** Reads when the schedule allows it and no read is under way. Live mode only */
 pub fn want(hwnd: HWND, view: &Arc<View>) {
@@ -67,7 +74,13 @@ pub fn want(hwnd: HWND, view: &Arc<View>) {
     let view = view.clone();
     let to = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let open = || OPEN.load(Ordering::SeqCst) == epoch;
+        // Still wanted: the window not closed, the Overview shown, and the settings the ones the read started for (a token removed
+        // meanwhile is not used again)
+        let open = || {
+            OPEN.load(Ordering::SeqCst) == epoch
+                && SHOWN.load(Ordering::SeqCst)
+                && crate::live_job().is_some_and(|(g, _, _)| g == generation)
+        };
         let result = crate::server::read_token(&settings)
             .ok_or(ReadError::NotSetUp)
             .and_then(|token| fetch(&url, &token, &view, &open));
@@ -98,17 +111,20 @@ pub fn want(hwnd: HWND, view: &Arc<View>) {
 }
 
 /** The events, and the series of the providers the details show that have a weekly limit and a known boundary. A failed request
- * (the server busy, not reached, …) fails the read, so the wait grows; one that the window's closing stopped, too */
+ * (the server busy, not reached, …) or an answer that isn't what the server sends fails the read, so what was shown stays and the
+ * wait grows; one stopped because it is no longer wanted, too. A series read under another account is left out */
 fn fetch(url: &str, token: &str, view: &View, open: &dyn Fn() -> bool) -> Result<Read, ReadError> {
     let now = crate::now_ms() as f64;
     if !open() {
         return Err(ReadError::NotSetUp);
     }
     // Only the last 30 are shown
-    let events = week::sanitize_events(&crate::server::read_events(url, token)?).map(|e| {
-        let from = e.events.len().saturating_sub(30);
-        e.events[from..].to_vec()
-    });
+    let events = week::sanitize_events(&crate::server::read_events(url, token)?)
+        .map(|e| {
+            let from = e.events.len().saturating_sub(30);
+            e.events[from..].to_vec()
+        })
+        .ok_or(ReadError::BadBody)?;
     let mut series = Vec::new();
     for p in default_providers(view) {
         let weekly = view
@@ -124,11 +140,14 @@ fn fetch(url: &str, token: &str, view: &View, open: &dyn Fn() -> bool) -> Result
         if !week::same_account(view, p, &body) {
             continue;
         }
-        if let Some(points) = week::sanitize_history(&body, p, TREND_WINDOW, now, TREND_HOURS) {
-            series.push((p, boundary.to_string(), points));
-        }
+        let points = week::sanitize_history(&body, p, TREND_WINDOW, now, TREND_HOURS)
+            .ok_or(ReadError::BadBody)?;
+        series.push((p, boundary.to_string(), points));
     }
-    Ok(Read { series, events })
+    Ok(Read {
+        series,
+        events: Some(events),
+    })
 }
 
 /** What was read for the settings in use, if anything: the series drawn with this view (same boundaries) and the events */
