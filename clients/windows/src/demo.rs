@@ -127,3 +127,36 @@ pub fn body(now: f64) -> Value {
         "claude": claude, "codex": codex, "gemini": gemini,
     })
 }
+
+/** The sample's weekly series (the widget's demoResult draws the same sawtooth): rising from 0% at each weekly reset to the value now,
+ * the cycle before it rising to 70% at most. A break on the point right after each reset */
+pub fn series(view: &crate::model::View, now: f64) -> Vec<(&'static str, Vec<crate::week::Point>)> {
+    use crate::week::{sanitize_history, TREND_HOURS, TREND_WINDOW};
+    crate::model::PROVIDER_ORDER
+        .iter()
+        .filter_map(|p| {
+            let w = view.provider(p)?.windows.iter().find(|w| w.id == TREND_WINDOW)?;
+            let resets = crate::model::parse_time(w.resets_at.as_deref());
+            let reset_ago = 7.0 * 1440.0 - (resets - now) / MINUTE;
+            let mut list = Vec::new();
+            let mut m = -TREND_HOURS * 60.0;
+            while m <= 0.0 {
+                let since = m + reset_ago;
+                let used = if since >= 0.0 {
+                    (w.used_percent * (since / reset_ago.max(1.0))).max(0.0)
+                } else {
+                    (70.0 * ((since + 7.0 * 1440.0) / (7.0 * 1440.0))).min(95.0)
+                };
+                let brk = if (0.0..120.0).contains(&since) {
+                    Value::String("reset".into())
+                } else {
+                    Value::Null
+                };
+                list.push(json!({ "at": at(now, m), "used_percent": crate::model::js_round(used * 10.0) / 10.0, "break": brk }));
+                m += 120.0;
+            }
+            let body = json!({ "provider": p, "windows": { TREND_WINDOW: list } });
+            Some((*p, sanitize_history(&body, p, TREND_WINDOW, now, TREND_HOURS)?))
+        })
+        .collect()
+}

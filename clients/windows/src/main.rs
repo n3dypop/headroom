@@ -19,6 +19,7 @@ mod settings;
 mod startup;
 mod theme;
 mod tray;
+mod week;
 
 mod icons {
     include!(concat!(env!("OUT_DIR"), "/icons.rs"));

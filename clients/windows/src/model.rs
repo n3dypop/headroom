@@ -51,7 +51,7 @@ const PLAN_NAMES: [(&str, &str); 11] = [
     ("enterprise", "Enterprise"),
     ("edu", "Edu"),
 ];
-const ERROR_NAMES: [(&str, &str); 6] = [
+pub(crate) const ERROR_NAMES: [(&str, &str); 6] = [
     ("login_required", "Sign in required"),
     ("not_installed", "Not installed"),
     ("fetch_failed", "Couldn't fetch"),
@@ -150,9 +150,18 @@ pub struct View {
     pub data_version: u64,
     /** In the order of PROVIDER_ORDER */
     providers: [Option<Provider>; 3],
+    /** Each provider's account boundary stamp (a weekly series read under another is not drawn with this view); None when the
+     * server's were malformed */
+    boundaries: Option<[Option<String>; 3]>,
 }
 
 impl View {
+    /** A provider's boundary stamp, when known */
+    pub fn boundary(&self, name: &str) -> Option<&str> {
+        let i = PROVIDER_ORDER.iter().position(|p| *p == name)?;
+        self.boundaries.as_ref()?[i].as_deref()
+    }
+
     pub fn provider(&self, name: &str) -> Option<&Provider> {
         let i = PROVIDER_ORDER.iter().position(|p| *p == name)?;
         self.providers[i].as_ref()
@@ -160,7 +169,7 @@ impl View {
 }
 
 /** The first `max` UTF-16 units of a text (as JavaScript's slice), never splitting a character */
-fn utf16_prefix(s: &str, max: usize) -> &str {
+pub(crate) fn utf16_prefix(s: &str, max: usize) -> &str {
     let mut units = 0;
     for (i, c) in s.char_indices() {
         units += c.len_utf16();
@@ -171,21 +180,21 @@ fn utf16_prefix(s: &str, max: usize) -> &str {
     s
 }
 
-fn text(v: Option<&Value>, max: usize) -> Option<String> {
+pub(crate) fn text(v: Option<&Value>, max: usize) -> Option<String> {
     v.and_then(Value::as_str)
         .map(|s| utf16_prefix(s, max).to_string())
 }
 
-fn num(v: Option<&Value>) -> Option<f64> {
+pub(crate) fn num(v: Option<&Value>) -> Option<f64> {
     v.and_then(Value::as_f64)
 }
 
-fn one_of(v: Option<&Value>, list: &[&'static str]) -> Option<&'static str> {
+pub(crate) fn one_of(v: Option<&Value>, list: &[&'static str]) -> Option<&'static str> {
     let s = v.and_then(Value::as_str)?;
     list.iter().find(|x| **x == s).copied()
 }
 
-fn is_window_id(id: &str) -> bool {
+pub(crate) fn is_window_id(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id
             .bytes()
@@ -202,7 +211,7 @@ fn plain_word(s: &str) -> bool {
 }
 
 /** A number as JavaScript writes it in text */
-fn js_number(x: f64) -> String {
+pub(crate) fn js_number(x: f64) -> String {
     if x == 0.0 {
         return "0".to_string();
     }
@@ -371,6 +380,25 @@ fn sanitize_provider(p: Option<&Value>) -> Result<Option<Provider>, ()> {
 }
 
 /** The server's view, checked as the widget checks it. None if it can't be shown (the client keeps what it showed) */
+/** The boundary stamps: every stamp a string of a time and a sequence number (claude's and codex's there); None otherwise */
+fn sanitize_boundaries(b: Option<&Value>) -> Option<[Option<String>; 3]> {
+    let o = b?.as_object()?;
+    fn ok(v: Option<&Value>) -> Option<&str> {
+        v.and_then(Value::as_str)
+            .filter(|s| crate::week::is_stamp(s))
+    }
+    if !VIEW_PROVIDERS.iter().all(|p| ok(o.get(*p)).is_some()) {
+        return None;
+    }
+    if PROVIDER_ORDER
+        .iter()
+        .any(|p| !matches!(o.get(*p), None | Some(Value::Null)) && ok(o.get(*p)).is_none())
+    {
+        return None;
+    }
+    Some(PROVIDER_ORDER.map(|p| ok(o.get(p)).map(str::to_string)))
+}
+
 pub fn sanitize_view(body: &Value) -> Option<View> {
     let o = body.as_object()?;
     if o.get("view_version").and_then(Value::as_f64) != Some(VIEW_VERSION) {
@@ -390,6 +418,7 @@ pub fn sanitize_view(body: &Value) -> Option<View> {
     Some(View {
         data_version: v as u64,
         providers,
+        boundaries: sanitize_boundaries(o.get("boundaries")),
     })
 }
 
@@ -412,7 +441,7 @@ fn digits(s: &str, n: usize) -> Option<(i64, &str)> {
  * read as UTC, or with THH:mm[:ss[.fraction]] and Z, ±HH:mm or no offset (local time; a time skipped by a clock change moves
  * forward, a repeated one is the first). Not read (NaN), though Date.parse reads them: 24:00, six-digit years, and the other
  * forms Date.parse falls back to (such as "Mon, 16 Nov 2026 14:05:00"). Milliseconds since the epoch */
-fn parse_time(s: Option<&str>) -> f64 {
+pub(crate) fn parse_time(s: Option<&str>) -> f64 {
     let Some(s) = s else { return f64::NAN };
     let parse = || -> Option<f64> {
         let (year, mut rest) = digits(s, 4)?;
@@ -500,7 +529,7 @@ fn parse_time(s: Option<&str>) -> f64 {
 }
 
 /** Math.round (halves up; 0.49999999999999994 is 0) */
-fn js_round(x: f64) -> f64 {
+pub(crate) fn js_round(x: f64) -> f64 {
     let f = x.floor();
     if x - f >= 0.5 {
         f + 1.0
@@ -617,7 +646,7 @@ pub struct Group {
     pub rows: Vec<Row>,
 }
 
-fn default_providers(view: &View) -> Vec<&'static str> {
+pub(crate) fn default_providers(view: &View) -> Vec<&'static str> {
     let mut out: Vec<&'static str> = DEFAULT_PROVIDERS.to_vec();
     out.extend(
         PROVIDER_ORDER
@@ -817,7 +846,20 @@ struct Projection {
     at: Option<f64>,
 }
 
-fn pace_of(w: &Window) -> Option<f64> {
+/** A limit's forecast as the weekly chart draws it (from the limit as the server sent it): whether it runs out before the reset,
+ * and when. None when the bar draws no forecast */
+pub(crate) fn projection_raw(w: &Window, now: f64) -> Option<(bool, Option<f64>)> {
+    let s = Shown {
+        w: w.clone(),
+        remaining_percent: 0.0,
+        remaining_percent_int: 0.0,
+        reset_passed: false,
+        value_status: None,
+    };
+    projection_of(&s, now).map(|p| (p.runs_out, p.at))
+}
+
+pub(crate) fn pace_of(w: &Window) -> Option<f64> {
     w.rate_pace.flatten().filter(|r| r.is_finite() && *r > 0.0)
 }
 
@@ -1052,7 +1094,11 @@ fn remaining_text(s: &Shown) -> String {
 
 /** The length of a limit: 5h, Weekly, Monthly, 90m, ...; an unknown one by its label when that is one plain word */
 fn window_name(w: &Window) -> String {
-    let id = w.id.as_str();
+    window_name_of(&w.id, &w.label)
+}
+
+/** A limit's name from its id (and its label, for an unknown one that is one plain word): "5h", "Weekly", "2h", "Limit" */
+pub(crate) fn window_name_of(id: &str, label: &str) -> String {
     for (part, name) in [
         ("five_hour", "5h"),
         ("seven_day", "Weekly"),
@@ -1079,8 +1125,8 @@ fn window_name(w: &Window) -> String {
             };
         }
     }
-    if plain_word(&w.label) {
-        w.label.clone()
+    if plain_word(label) {
+        label.to_string()
     } else {
         "Limit".to_string()
     }
@@ -1573,7 +1619,7 @@ fn detail_tiles(s: &Shown, now: f64, tz: &TimeZone) -> Vec<Tile> {
 }
 
 /** A scope's name in the details (fuller than the widget's columns: Claude/GPT) */
-fn detail_scope_name(scope: &str) -> &str {
+pub(crate) fn detail_scope_name(scope: &str) -> &str {
     lookup(&SCOPE_NAMES, scope).unwrap_or(if plain_word(scope) { scope } else { "Other" })
 }
 
@@ -1811,6 +1857,9 @@ pub fn tray_model(cells: &[Cell], footer: Option<&str>) -> Tray {
 }
 
 #[cfg(test)]
+pub(crate) use tests::same as same_json;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1823,7 +1872,7 @@ mod tests {
     }
 
     /** Equal as JSON, numbers within rounding */
-    fn same(a: &Value, b: &Value, path: &str) -> Result<(), String> {
+    pub(crate) fn same(a: &Value, b: &Value, path: &str) -> Result<(), String> {
         match (a, b) {
             (Value::Number(x), Value::Number(y)) => {
                 let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
