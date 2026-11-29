@@ -77,12 +77,12 @@ public struct Prefs: Equatable {
     /** The providers drawn with their second icon (when they have one), in PROVIDER_ORDER's order */
     public private(set) var altIcons: [String] = []
     /** Notifications of limit alerts (from the server's events) and of time reminders (from the view), as the widget's switches */
-    public var notifyEvents = true
-    public var notifyTimes = true
+    public var notifyAlerts = true
+    public var notifyReminders = true
 
     /** The keys, as written in desktop.json */
     public static let keys = ["display", "position", "size", "theme", "glass_backdrop", "glass_tint", "open_on", "fold_delay", "motion",
-                              "hide_fullscreen", "alt_icons", "notify_events", "notify_times"]
+                              "hide_fullscreen", "alt_icons", "notify_alerts", "notify_reminders"]
 
     public init() {}
 
@@ -109,8 +109,8 @@ public struct Prefs: Equatable {
         // Names this client knows, each once; anything else in the array (or a value that isn't one) is left out
         let named = Set((o["alt_icons"]?.array ?? []).compactMap { $0.string })
         altIcons = PROVIDER_ORDER.filter { named.contains($0) }
-        notifyEvents = flag("notify_events", true)
-        notifyTimes = flag("notify_times", true)
+        notifyAlerts = flag("notify_alerts", true)
+        notifyReminders = flag("notify_reminders", true)
     }
 
     /** Whether the provider is to be drawn with its second icon */
@@ -139,8 +139,8 @@ public struct Prefs: Equatable {
             "motion": .bool(motion),
             "hide_fullscreen": .bool(hideFullscreen),
             "alt_icons": .array(altIcons.map { .string($0) }),
-            "notify_events": .bool(notifyEvents),
-            "notify_times": .bool(notifyTimes),
+            "notify_alerts": .bool(notifyAlerts),
+            "notify_reminders": .bool(notifyReminders),
         ]
     }
 }

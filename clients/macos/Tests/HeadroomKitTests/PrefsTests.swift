@@ -239,12 +239,12 @@ final class PrefsTests: XCTestCase {
     }
 
     func testTheNotificationSwitchesAreOnUnlessTurnedOff() throws {
-        XCTAssertTrue(Prefs().notifyEvents && Prefs().notifyTimes)
-        let s = try decode(#"{"url":"https://a.example","notify_events":false,"notify_times":"no"}"#)
-        XCTAssertFalse(s.prefs.notifyEvents)
-        XCTAssertTrue(s.prefs.notifyTimes, "a value of the wrong type is the default")
-        XCTAssertEqual(try written(s)["notify_events"], .bool(false))
-        XCTAssertEqual(try written(s)["notify_times"], .bool(true))
+        XCTAssertTrue(Prefs().notifyAlerts && Prefs().notifyReminders)
+        let s = try decode(#"{"url":"https://a.example","notify_alerts":false,"notify_reminders":"no"}"#)
+        XCTAssertFalse(s.prefs.notifyAlerts)
+        XCTAssertTrue(s.prefs.notifyReminders, "a value of the wrong type is the default")
+        XCTAssertEqual(try written(s)["notify_alerts"], .bool(false))
+        XCTAssertEqual(try written(s)["notify_reminders"], .bool(true))
     }
 
     func testAnIconFileIsASmallPNG() {

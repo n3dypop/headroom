@@ -60,8 +60,8 @@ public struct Settings: Codable, Equatable {
         try c.encode(prefs.foldDelay.rawValue, forKey: SettingsKey("fold_delay"))
         try c.encode(prefs.motion, forKey: SettingsKey("motion"))
         try c.encode(prefs.hideFullscreen, forKey: SettingsKey("hide_fullscreen"))
-        try c.encode(prefs.notifyEvents, forKey: SettingsKey("notify_events"))
-        try c.encode(prefs.notifyTimes, forKey: SettingsKey("notify_times"))
+        try c.encode(prefs.notifyAlerts, forKey: SettingsKey("notify_alerts"))
+        try c.encode(prefs.notifyReminders, forKey: SettingsKey("notify_reminders"))
         // Names in PROVIDER_ORDER's order, as strings
         try c.encode(prefs.altIcons, forKey: SettingsKey("alt_icons"))
     }
