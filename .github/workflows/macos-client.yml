@@ -85,35 +85,8 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$wplist")" = "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
           # It starts in Foundation's NSExtensionMain, as an app extension must, which then calls its main (WidgetKit's, from @main);
           # and it links WidgetKit
-          nm -m "$appex/Contents/MacOS/HeadroomWidget" | grep -q '(undefined) external _NSExtensionMain (from Foundation)'
-          nm -gU "$appex/Contents/MacOS/HeadroomWidget" | grep -q ' _main
-          otool -L "$appex/Contents/MacOS/HeadroomWidget" | grep -q 'WidgetKit.framework'
-          # Signed with its sandbox and only the read-only exception for widget.json and the icons folder (no network, nothing else)
-          codesign --verify --strict "$appex"
-          ents="$RUNNER_TEMP/widget-entitlements.plist"
-          codesign -d --entitlements - --xml "$appex" > "$ents"
-          cat "$ents"
-          plutil -lint "$ents"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.security.app-sandbox' "$ents")" = true
-          readonly=':com.apple.security.temporary-exception.files.home-relative-path.read-only'
-          test "$(/usr/libexec/PlistBuddy -c "Print $readonly:0" "$ents")" = "/Library/Application Support/Headroom/widget.json"
-          test "$(/usr/libexec/PlistBuddy -c "Print $readonly:1" "$ents")" = "/Library/Application Support/Headroom/icons/"
-          if /usr/libexec/PlistBuddy -c "Print $readonly:2" "$ents" 2>/dev/null; then exit 1; fi
-          test "$(/usr/libexec/PlistBuddy -c Print "$ents" | grep -c '^    [a-z]')" = 2
-          # The app itself has no entitlements (it isn't sandboxed)
-          if codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -q 'com.apple.security'; then exit 1; fi
-          # What LaunchServices and PlugInKit make of it (said only, not checked: a runner may not register extensions)
-          lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-          "$lsregister" -f "$app" || echo "lsregister failed"
-          pluginkit -a "$appex" || echo "pluginkit -a failed"
-          found=$(pluginkit -m -v -i dev.headroom.desktop.widget 2>&1 || true)
-          if printf '%s\n' "$found" | grep -q 'HeadroomWidget.appex'; then
-            echo "PlugInKit: the widget extension is registered"
-            printf '%s\n' "$found"
-          else
-            echo "::warning::PlugInKit did not list the widget extension (informational): ${found:-nothing}"
-          fi
-
+          nm -m "$appex/Contents/MacOS/HeadroomWidget" | grep '(undefined) external _NSExtensionMain (from Foundation)' > /dev/null
+          nm -gU "$appex/Contents/MacOS/HeadroomWidget" | grep -q ' _main$'
           otool -L "$appex/Contents/MacOS/HeadroomWidget" | grep -q 'WidgetKit.framework'
           # Signed with its sandbox and only the read-only exception for widget.json and the icons folder (no network, nothing else)
           codesign --verify --strict "$appex"
