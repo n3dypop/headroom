@@ -9,6 +9,7 @@ use crate::model::{default_providers, View};
 use crate::schedule::Schedule;
 use crate::server::ReadError;
 use crate::week::{self, Event, Point, TREND_HOURS, TREND_WINDOW};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -23,13 +24,17 @@ pub struct Read {
     pub events: Option<Vec<Event>>,
 }
 
+/** Each server's own wait and whether a read of it is under way (moving to another server and back keeps them) */
 #[derive(Default)]
-struct State {
-    /** The server the schedule is for (another server starts a schedule of its own) */
-    url: String,
+struct Wait {
     schedule: Schedule,
     busy: bool,
-    /** What was read, and the settings' generation it was read for */
+}
+
+#[derive(Default)]
+struct State {
+    waits: HashMap<String, Wait>,
+    /** What was read, and the settings' generation it was read for (only the generation in use is kept) */
     got: Option<(u64, Read)>,
 }
 
@@ -45,21 +50,16 @@ pub fn want(hwnd: HWND, view: &Arc<View>) {
     let now = crate::mono_ms();
     let Ok(mut s) = STATE.lock() else { return };
     let st = s.get_or_insert_with(State::default);
-    if st.url != url {
-        *st = State {
-            url: url.clone(),
-            ..State::default()
-        };
-    }
-    // Under way, or not yet time (a wait holds for new settings on the same server too)
-    if st.busy || !st.schedule.may_read(now) {
-        return;
-    }
-    // What was read for other settings is not shown again
+    // What was read for other settings is not shown again: it goes at once
     if st.got.as_ref().is_some_and(|(g, _)| *g != generation) {
         st.got = None;
     }
-    st.busy = true;
+    // Under way, or not yet time (a wait holds for new settings on the same server too)
+    let wait = st.waits.entry(url.clone()).or_default();
+    if wait.busy || !wait.schedule.may_read(now) {
+        return;
+    }
+    wait.busy = true;
     drop(s);
     let epoch = OPEN.load(Ordering::SeqCst);
     let view = view.clone();
@@ -70,15 +70,21 @@ pub fn want(hwnd: HWND, view: &Arc<View>) {
             .ok_or(ReadError::NotSetUp)
             .and_then(|token| fetch(&url, &token, &view, &open));
         let now = crate::mono_ms();
+        // Taken before the lock below (the state's lock is never held while it waits for this one)
+        let current = crate::live_job().map(|(g, _, _)| g);
         if let Ok(mut s) = STATE.lock() {
-            if let Some(st) = s.as_mut().filter(|st| st.url == url) {
-                st.busy = false;
+            if let Some(st) = s.as_mut() {
+                let wait = st.waits.entry(url.clone()).or_default();
+                wait.busy = false;
                 match result {
                     Ok(read) => {
-                        st.schedule.succeeded(now);
-                        st.got = Some((generation, read));
+                        wait.schedule.succeeded(now);
+                        // Kept only for the settings still in use
+                        if current == Some(generation) {
+                            st.got = Some((generation, read));
+                        }
                     }
-                    Err(_) => st.schedule.failed(now),
+                    Err(_) => wait.schedule.failed(now),
                 }
             }
         }
@@ -92,7 +98,14 @@ pub fn want(hwnd: HWND, view: &Arc<View>) {
  * (the server busy, not reached, …) fails the read, so the wait grows; one that the window's closing stopped, too */
 fn fetch(url: &str, token: &str, view: &View, open: &dyn Fn() -> bool) -> Result<Read, ReadError> {
     let now = crate::now_ms() as f64;
-    let events = week::sanitize_events(&crate::server::read_events(url, token)?).map(|e| e.events);
+    if !open() {
+        return Err(ReadError::NotSetUp);
+    }
+    // Only the last 30 are shown
+    let events = week::sanitize_events(&crate::server::read_events(url, token)?).map(|e| {
+        let from = e.events.len().saturating_sub(30);
+        e.events[from..].to_vec()
+    });
     let mut series = Vec::new();
     for p in default_providers(view) {
         let weekly = view
