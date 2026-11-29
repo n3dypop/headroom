@@ -543,10 +543,10 @@ final class NotchController {
     /** Takes the reader's state again and works out what to show */
     func refresh() {
         let now = Double(nowMs())
-        let (mode, sharedView, foot) = app.with { s in (s.mode, s.view, s.footer(now: nowMs())) }
+        let (mode, sharedView, foot, sample) = app.with { s in (s.mode, s.view, s.footer(now: nowMs()), s.settings.prefs.demoScenario) }
         let shown: View?
         switch mode {
-        case .demo: shown = sanitizeView(demoBody(now))
+        case .demo: shown = sanitizeView(demoBody(now, sample))
         case .live: shown = sharedView
         case .setup: shown = nil
         }

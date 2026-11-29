@@ -61,9 +61,10 @@ final class Notifier: NSObject {
         NotifyState.key(url: s.url, tokenSlot: s.tokenSlot)
     }
 
-    /** The settings, the view and the generation in live mode; nil otherwise */
+    /** The settings, the view and the generation in live mode; nil otherwise. The values saved before the app started are not a
+     * view here: nothing is planned from them until a read */
     private func live() -> (settings: Settings, view: View?, generation: UInt64)? {
-        app.with { s in s.mode == .live ? (s.settings, s.view, s.generation) : nil }
+        app.with { s in s.mode == .live ? (s.settings, s.cachedAt == nil ? s.view : nil, s.generation) : nil }
     }
 
     /** Whether the system has answered (allowed or not): until then nothing is shown, as it would be lost */
@@ -271,16 +272,48 @@ final class Notifier: NSObject {
         }
     }
 
-    /** One notification, grouped by provider */
-    private func post(id: String, title: String, body: String, provider: String?) {
+    /** A newer version is out (the update notice has its own switch, so this is shown whatever the alerts' are); `done` says, on
+     * the main thread, whether the notification was shown (not when notifying isn't allowed) */
+    func tellUpdate(_ v: Version, done: @escaping (Bool) -> Void) {
+        guard Self.available else { return done(false) }
+        asked = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            DispatchQueue.main.async {
+                guard let self else { return done(false) }
+                self.readAuthorization()
+                self.onAuthorization?()
+                guard granted else { return done(false) }
+                self.post(id: UPDATE_NOTICE + v.description, title: "Headroom v\(v) is available",
+                          body: "Choose Update to v\(v)… in Headroom's menu bar menu.", provider: "update") { shown in
+                    DispatchQueue.main.async { done(shown) }
+                }
+            }
+        }
+    }
+
+    /** The update notice of a version goes from Notification Center (the switch was turned off) */
+    func forgetUpdate(_ v: Version) {
+        guard Self.available else { return }
+        let id = UPDATE_NOTICE + v.description
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id])
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [id])
+    }
+
+    /** One notification, grouped by provider; `added` says whether the system took it */
+    private func post(id: String, title: String, body: String, provider: String?, added: ((Bool) -> Void)? = nil) {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
         content.threadIdentifier = "headroom.\(provider ?? "all")"
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { _ in }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: id, content: content, trigger: nil)) { error in
+            added?(error == nil)
+        }
     }
 }
+
+/** The update notice's identifier, before its version: a click on it opens that version's release page */
+private let UPDATE_NOTICE = "headroom.update.v"
 
 /** The notification center's delegate: set before the app finishes launching (so a click that started it is handled), and told
  * where to open once the app has its window. Shown also while Headroom is the active app; a click opens the Overview */
@@ -309,7 +342,11 @@ final class NotificationClicks: NSObject, UNUserNotificationCenterDelegate {
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {
-        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+        let id = response.notification.request.identifier
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier, id.hasPrefix(UPDATE_NOTICE),
+           let v = Version(String(id.dropFirst(UPDATE_NOTICE.count))) {
+            DispatchQueue.main.async { Updates.open(v) }
+        } else if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 if let open = self.onOpen { open() } else { self.clicked = true }

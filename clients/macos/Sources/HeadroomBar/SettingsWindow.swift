@@ -1,7 +1,7 @@
 // Headroom's window: a sidebar with the Overview (Overview.swift: every limit and its facts) and the settings, in five sections:
 // Notifications (limit alerts and time reminders), Connection (the server, the read token, to the keychain only, and the sample
-// switch, saved with Save), Placement, Appearance and Behavior (each change, but Connection's, takes effect and is saved at once),
-// with a status line at the bottom. Light or dark as the theme says; never larger than the screen's usable area (a section scrolls
+// switch, saved with Save; the sample's list taken at once), Placement, Appearance and Behavior (each change, but Connection's,
+// takes effect and is saved at once), with a status line at the bottom. Light or dark as the theme says; never larger than the screen's usable area (a section scrolls
 // when the window is shorter than it). Made when it is opened and let go when it is closed: nothing of it is kept, and nothing of
 // it runs, while it is closed.
 
@@ -157,6 +157,8 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     private let url = NSTextField()
     private let token = NSSecureTextField()
     private let demo = NSButton(checkboxWithTitle: "Show sample data instead of the server", target: nil, action: nil)
+    /** Which sample: taken at once, like the other prefs (no Save) */
+    private let samplePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let tokenHint = NSTextField(wrappingLabelWithString: "")
     // Placement
     private let screenPopup = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -183,6 +185,7 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
     private let atLogin = NSButton(checkboxWithTitle: "Start Headroom when you log in", target: nil, action: nil)
     private let loginHint = NSTextField(wrappingLabelWithString: "")
     private let openLoginItems = NSButton(title: "Open Login Items…", target: nil, action: nil)
+    private let checkUpdates = NSButton(checkboxWithTitle: "Check for new versions", target: nil, action: nil)
     // Under the settings' sections
     private let status = NSTextField(wrappingLabelWithString: "")
     private let close = NSButton(title: "Close", target: nil, action: nil)
@@ -476,9 +479,14 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         put(connection, label("Read token"), x, 138, cw, 18)
         put(connection, token, x, 158, cw, 24)
         put(connection, tokenHint, x, 186, cw, 34)
+        demo.target = self
+        demo.action = #selector(demoToggled)
+        fill(samplePopup, DEMO_SCENARIOS.map { ($0.title, $0.name) }, #selector(sampleChosen))
         put(connection, demo, x, 226, cw, 22)
-        put(connection, save, x, 262, 96, 28)
-        put(connection, remove, x + 104, 262, 130, 28)
+        put(connection, label("Sample"), x + 20, 256, cw - 20, 18)
+        put(connection, samplePopup, x + 20, 276, 300, 26)
+        put(connection, save, x, 318, 96, 28)
+        put(connection, remove, x + 104, 318, 130, 28)
 
         // Placement
         screenPopup.target = self
@@ -564,6 +572,8 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         openLoginItems.target = self
         openLoginItems.action = #selector(openLoginItemsClicked)
         openLoginItems.isHidden = true
+        checkUpdates.target = self
+        checkUpdates.action = #selector(updatesToggled)
         let behavior = newPage(.behavior)
         put(behavior, label("Open the notch"), x, 16, cw, 18)
         put(behavior, openPopup, x, 38, 280, 26)
@@ -575,6 +585,11 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         put(behavior, atLogin, x, 214, cw, 22)
         put(behavior, loginHint, x, 238, cw, 34)
         put(behavior, openLoginItems, x, 276, 170, 28)
+        put(behavior, checkUpdates, x, 314, cw, 22)
+        let updatesText = Updates.current == nil
+            ? "Only in Headroom.app: this build has no version to compare."
+            : "Asks GitHub once a day which version is the newest; nothing else is sent."
+        put(behavior, hint(updatesText), x, 338, cw, 30)
         loginHint.font = .systemFont(ofSize: 11)
         loginHint.textColor = .secondaryLabelColor
 
@@ -606,6 +621,8 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         token.stringValue = ""
         token.placeholderString = has ? "Saved (leave empty to keep it)" : ""
         demo.state = d ? .on : .off
+        samplePopup.selectItem(at: max(0, DEMO_SCENARIOS.firstIndex { $0.name == prefs.demoScenario } ?? 0))
+        samplePopup.isEnabled = d
         tokenHint.stringValue = "A read token for this Mac (not a PC's write token). Kept in the keychain. Time zone: \(TimeZone.current.identifier)."
         fillScreens()
         position.doubleValue = Double(prefs.position)
@@ -617,6 +634,8 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         openPopup.selectItem(at: optionIndex(OPENS, prefs.openOn))
         foldPopup.selectItem(at: optionIndex(FOLDS, prefs.foldDelay))
         hideFullscreen.state = prefs.hideFullscreen ? .on : .off
+        checkUpdates.state = prefs.checkUpdates ? .on : .off
+        checkUpdates.isEnabled = Updates.current != nil
         alertsBox.state = prefs.notifyAlerts ? .on : .off
         remindersBox.state = prefs.notifyReminders ? .on : .off
         alertsBox.isEnabled = Notifier.available
@@ -715,6 +734,17 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
         }
     }
 
+    /** The sample list is for the sample only (the choice itself is saved with Save) */
+    @objc private func demoToggled() {
+        samplePopup.isEnabled = demo.state == .on
+    }
+
+    @objc private func sampleChosen() {
+        guard DEMO_SCENARIOS.indices.contains(samplePopup.indexOfSelectedItem) else { return }
+        let name = DEMO_SCENARIOS[samplePopup.indexOfSelectedItem].name
+        change { $0.demoScenario = name }
+    }
+
     @objc private func screenChosen() {
         let key = screenPopup.selectedItem?.representedObject as? String ?? ""
         change { $0.display = key }
@@ -800,6 +830,11 @@ final class HeadroomWindowController: NSObject, NSWindowDelegate, NSTableViewDat
 
     @objc private func openNotifySettingsClicked() {
         Notifier.openSystemSettings()
+    }
+
+    @objc private func updatesToggled() {
+        let on = checkUpdates.state == .on
+        change { $0.checkUpdates = on }
     }
 
     @objc private func hideToggled() {

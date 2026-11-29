@@ -796,16 +796,27 @@ mod tests {
             f["chart_size"]["width"].as_f64().unwrap(),
             f["chart_size"]["height"].as_f64().unwrap(),
         );
-        for c in f["charts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|c| c["name"] == "demo three")
-        {
-            let now = parse_time(c["now"].as_str());
-            let view = sanitize_view(&crate::demo::body(now)).unwrap();
-            let chart = chart_model(&view, &crate::demo::series(&view, now), now, &tz, w, h);
-            same_json(&serde_json::to_value(&chart).unwrap(), &c["chart"], "demo").unwrap();
+        let mut checked = 0;
+        for (name, _) in crate::demo::SCENARIOS {
+            for c in f["charts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["name"] == format!("demo {name}"))
+            {
+                let now = parse_time(c["now"].as_str());
+                let view = sanitize_view(&crate::demo::body(name, now)).unwrap();
+                let series = crate::demo::series(name, &view, now);
+                let chart = chart_model(&view, &series, now, &tz, w, h);
+                same_json(
+                    &serde_json::to_value(&chart).unwrap(),
+                    &c["chart"],
+                    &format!("demo {name} at {}", c["now"]),
+                )
+                .unwrap();
+                checked += 1;
+            }
         }
+        assert_eq!(checked, 2 * crate::demo::SCENARIOS.len());
     }
 }

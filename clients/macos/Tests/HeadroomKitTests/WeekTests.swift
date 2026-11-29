@@ -73,17 +73,21 @@ final class WeekTests: XCTestCase {
         }
     }
 
-    func testTheSampleHasTheWidgetsSeries() throws {
+    func testEverySampleHasTheWidgetsSeries() throws {
         let f = try fixture()
         let tz = try zoneOf(f)
         let (w, h) = try chartSize(f)
-        let three = try XCTUnwrap(f["charts"]?.array).filter { $0["name"]?.string == "demo three" }
-        XCTAssertEqual(three.count, 2)
-        for c in three {
-            let now = parseTimeForTest(c["now"]?.string, zone: tz)
-            let view = try XCTUnwrap(sanitizeView(demoBody(now)))
-            let chart = chartModel(view, demoSeries(view, now), now, tz, width: w, height: h)
-            if let d = diff(toJSON(chart.map { $0.json as Any } ?? NSNull()), c["chart"] ?? .null, "demo at \(c["now"]?.string ?? "?")") { XCTFail(d) }
+        for scenario in DEMO_SCENARIOS {
+            let name = "demo \(scenario.name)"
+            let charts = try XCTUnwrap(f["charts"]?.array).filter { $0["name"]?.string == name }
+            XCTAssertEqual(charts.count, 2, name)
+            for c in charts {
+                let now = parseTimeForTest(c["now"]?.string, zone: tz)
+                let view = try XCTUnwrap(sanitizeView(demoBody(now, scenario.name)), name)
+                let chart = chartModel(view, demoSeries(view, now, scenario.name), now, tz, width: w, height: h)
+                let at = "\(name) at \(c["now"]?.string ?? "?")"
+                if let d = diff(toJSON(chart.map { $0.json as Any } ?? NSNull()), c["chart"] ?? .null, at) { XCTFail(d) }
+            }
         }
     }
 

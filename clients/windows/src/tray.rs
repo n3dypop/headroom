@@ -1,5 +1,6 @@
 //! The tray icon: its ring shows what is left (the mean over the providers, see ringicon.rs), its tooltip says it per provider;
-//! a click opens Headroom's window, and its menu lists each provider, then Open Headroom, Refresh now, Settings… and Quit.
+//! a click opens Headroom's window, and its menu lists each provider (under Update to a newer version, when one is offered),
+//! then Open Headroom, Refresh now, Settings… and Quit.
 //! The notifications are its balloons, one at a time (a click on one opens the Overview); its window also keeps the time
 //! reminders' timer.
 
@@ -17,6 +18,8 @@ const ID_REFRESH: u32 = 100;
 const ID_SETTINGS: u32 = 101;
 const ID_QUIT: u32 = 102;
 const ID_OPEN: u32 = 103;
+/** A newer version's release page (only while the update check offers one) */
+const ID_UPDATE: u32 = 104;
 /** The provider lines' ids (shown dimmed: they only read out) */
 const ID_LINES: u32 = 200;
 /** A notification is waiting to be shown */
@@ -49,6 +52,8 @@ struct State {
     taskbar_created: u32,
     /** A balloon is shown (the next waits for it to close) */
     balloon: bool,
+    /** The balloon shown tells of a newer version (a click on it opens its release page) */
+    balloon_update: bool,
 }
 
 thread_local! {
@@ -213,8 +218,18 @@ fn pump() {
             .and_then(|t| t.as_ref().map(|s| (s.hwnd, s.added && !s.balloon)))
     });
     let Some((hwnd, true)) = ready else { return };
-    let Some(note) = crate::notifier::next() else {
-        return;
+    // A newer version first (its own switch), then the limit alerts and the reminders
+    let update = crate::update::next();
+    let is_update = update.is_some();
+    let (note, title, body) = match update {
+        Some((title, body)) => (None, title, body),
+        None => match crate::notifier::next() {
+            Some(n) => {
+                let (t, b) = (n.title.clone(), n.body.clone());
+                (Some(n), t, b)
+            }
+            None => return,
+        },
     };
     let mut d = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -226,13 +241,14 @@ fn pump() {
         dwInfoFlags: NIIF_NONE | NIIF_RESPECT_QUIET_TIME,
         ..Default::default()
     };
-    fit_into(&mut d.szInfoTitle, &note.title);
-    fit_into(&mut d.szInfo, &note.body);
+    fit_into(&mut d.szInfoTitle, &title);
+    fit_into(&mut d.szInfo, &body);
     // Marked shown before the call: a balloon message handled during it doesn't start another over this one
     let set_balloon = |on: bool| {
         TRAY.with(|t| {
             if let Some(s) = t.try_borrow_mut().ok().as_mut().and_then(|t| t.as_mut()) {
                 s.balloon = on;
+                s.balloon_update = on && is_update;
                 // Not taken: the icon is likely gone from the tray (added again with the next change, which shows it)
                 if !on {
                     s.added = false;
@@ -245,7 +261,10 @@ fn pump() {
         unsafe { SetTimer(Some(hwnd), T_BALLOON, BALLOON_MAX_MS, None) };
     } else {
         set_balloon(false);
-        crate::notifier::put_back(note);
+        match note {
+            Some(n) => crate::notifier::put_back(n),
+            None => crate::update::put_back((title, body)),
+        }
     }
 }
 
@@ -275,8 +294,22 @@ fn show_menu(hwnd: HWND) {
             .and_then(|t| t.as_ref().map(|s| s.shown.lines.clone()))
             .unwrap_or_default()
     });
+    let update = crate::update::menu_version();
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
+        if let Some(v) = &update {
+            let text: Vec<u16> = format!("Update to {v}…")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                ID_UPDATE as usize,
+                windows::core::PCWSTR(text.as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        }
         for (n, line) in lines.iter().enumerate() {
             let text: Vec<u16> = line.encode_utf16().chain([0]).collect();
             let _ = AppendMenuW(
@@ -314,6 +347,7 @@ fn show_menu(hwnd: HWND) {
             ID_OPEN => crate::settings::open_overview(),
             ID_SETTINGS => crate::settings::open(),
             ID_QUIT => crate::quit(),
+            ID_UPDATE => crate::update::open_release(),
             _ => {}
         }
     }
@@ -328,8 +362,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         } else if event == WM_RBUTTONUP {
             show_menu(hwnd);
         } else if event == NIN_BALLOONUSERCLICK {
-            // A click on a notification opens the Overview
-            crate::settings::open_overview();
+            // A click on a notification opens the Overview (on a newer version's, its release page)
+            let update = TRAY.with(|t| {
+                t.try_borrow()
+                    .ok()
+                    .and_then(|t| t.as_ref().map(|s| s.balloon_update))
+            });
+            if update == Some(true) {
+                crate::update::open_release();
+            } else {
+                crate::settings::open_overview();
+            }
             balloon_closed(hwnd);
         } else if event == NIN_BALLOONTIMEOUT || event == NIN_BALLOONHIDE {
             balloon_closed(hwnd);
@@ -454,6 +497,7 @@ pub fn create() -> Result<()> {
             },
             taskbar_created: RegisterWindowMessageW(w!("TaskbarCreated")),
             balloon: false,
+            balloon_update: false,
         };
         let mut state = state;
         state.added = add(&data(&state));

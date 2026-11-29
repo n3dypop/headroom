@@ -247,6 +247,18 @@ final class PrefsTests: XCTestCase {
         XCTAssertEqual(try written(s)["notify_reminders"], .bool(true))
     }
 
+    func testTheSampleIsOneOfTheWidgets() throws {
+        XCTAssertEqual(Prefs().demoScenario, "three")
+        XCTAssertEqual(try decode(#"{"demo_scenario":"offline"}"#).prefs.demoScenario, "offline")
+        for bad in [#""elsewhere""#, "1", "null", #""Three""#] {
+            XCTAssertEqual(try decode(#"{"demo_scenario":\#(bad)}"#).prefs.demoScenario, "three", bad)
+        }
+        var p = Prefs()
+        p.demoScenario = "nochart"
+        XCTAssertEqual(try written(Settings(prefs: p))["demo_scenario"], .string("nochart"))
+        XCTAssertEqual(Prefs(json: p.json), p)
+    }
+
     func testAnIconFileIsASmallPNG() {
         let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         XCTAssertTrue(usableIcon(png))

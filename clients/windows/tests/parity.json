@@ -99862,6 +99862,84 @@
    "mark": "x"
   }
  ],
+ "demo_scenarios": [
+  {
+   "name": "three",
+   "title": "Everyday (Codex, Claude and Gemini)"
+  },
+  {
+   "name": "normal",
+   "title": "Gemini off (Codex and Claude)"
+  },
+  {
+   "name": "runout",
+   "title": "Runs out before the reset"
+  },
+  {
+   "name": "reached",
+   "title": "Limit reached (0% until the reset)"
+  },
+  {
+   "name": "reset",
+   "title": "Reset time passed (estimated)"
+  },
+  {
+   "name": "firstuse",
+   "title": "Not used yet (starts on first use)"
+  },
+  {
+   "name": "no5h",
+   "title": "Codex with a weekly limit only"
+  },
+  {
+   "name": "stale",
+   "title": "Old values (the PCs asleep)"
+  },
+  {
+   "name": "offline",
+   "title": "Can't update (iPhone offline)"
+  },
+  {
+   "name": "attention",
+   "title": "Needs you (sign in, account changed)"
+  },
+  {
+   "name": "nochart",
+   "title": "Just set up (no chart yet)"
+  }
+ ],
+ "cached_notes": [
+  {
+   "saved_at": "2026-11-16T12:40:00.000Z",
+   "now": "2026-11-16T13:05:00.000Z",
+   "note": "⚠︎ Can't update · data from 25m ago"
+  },
+  {
+   "saved_at": "2026-11-16T13:04:36.000Z",
+   "now": "2026-11-16T13:05:00.000Z",
+   "note": "⚠︎ Can't update · data from 0m ago"
+  },
+  {
+   "saved_at": "2026-11-16T11:35:00.000Z",
+   "now": "2026-11-16T13:05:00.000Z",
+   "note": "⚠︎ Can't update · data from 1h 30m ago"
+  },
+  {
+   "saved_at": "2026-11-13T12:58:00.000Z",
+   "now": "2026-11-16T13:05:00.000Z",
+   "note": "⚠︎ Can't update · data from 3d ago"
+  },
+  {
+   "saved_at": "",
+   "now": "2026-11-16T13:05:00.000Z",
+   "note": "⚠︎ Can't update · showing last data"
+  },
+  {
+   "saved_at": "later",
+   "now": "2026-11-16T13:05:00.000Z",
+   "note": "⚠︎ Can't update · showing last data"
+  }
+ ],
  "refused": [
   {
    "name": "unknown view version",

@@ -663,7 +663,9 @@ impl Notch {
         let now = crate::now_ms();
         let now_f = now as f64;
         self.view = match snap.mode {
-            crate::Mode::Demo => model::sanitize_view(&crate::demo::body(now_f)).map(Arc::new),
+            crate::Mode::Demo => {
+                model::sanitize_view(&crate::demo::body(snap.demo, now_f)).map(Arc::new)
+            }
             crate::Mode::Live => snap.view.clone(),
             crate::Mode::Setup => None,
         };
@@ -1563,6 +1565,8 @@ impl Notch {
                 }
             }
             T_TICK => {
+                // The update check, when it is due (it asks off this thread)
+                crate::update::tick(false);
                 // A leave Windows didn't report (watching it couldn't be asked for): the pointer is looked for here
                 if !self.pinned && self.fold.to > 0.0 && self.fold_at.is_none() && !self.tracking {
                     let mut at = POINT::default();
@@ -1936,7 +1940,7 @@ mod tests {
     #[test]
     fn every_row_can_be_reached_however_short_the_window() {
         let now = 1_794_834_300_000.0;
-        let view = model::sanitize_view(&crate::demo::body(now)).unwrap();
+        let view = model::sanitize_view(&crate::demo::body("three", now)).unwrap();
         let cells = model::notch_model(&view, now, &jiff::tz::TimeZone::UTC);
         for c in &cells {
             let all: f32 = c.rows.iter().map(row_height).sum();

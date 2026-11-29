@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var window: HeadroomWindowController?
     /** The widget's snapshot */
     private var feed: WidgetFeed?
+    private var updates: Updates?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One notch per sign-in, decided before anything reads or writes the settings
@@ -53,6 +54,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         notifier.onAuthorization = { [weak self] in self?.window?.showNotifyStatus() }
         self.notifier = notifier
         app.onViewRead = { notifier.viewRead(generation: $0, settings: $1, token: $2) }
+        // The update notice (while its switch is on), offered in the menu
+        let updates = Updates(app: app, notifier: notifier)
+        updates.onChange = { [weak updates] in status.setUpdate(updates?.offered) }
+        status.setUpdate(updates.offered)
+        self.updates = updates
         // The widget's snapshot (its first one now: the sample, or nothing set)
         feed = WidgetFeed()
         app.onChange = { [weak self] in
@@ -60,13 +66,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.window?.valuesChanged()
             self?.notifier?.settingsChanged()
             self?.widgetChanged()
+            // Each turn of the reader (an hour at most apart): asked when a day has passed
+            self?.updates?.check()
         }
-        // A change in the settings' Notifications, Placement, Appearance or Behavior: placed and drawn again at once
+        // A change in the settings' Notifications, Placement, Appearance or Behavior, or of the sample: placed and drawn again at once
         app.onPrefs = { [weak self] in
             self?.notch?.applyPrefs()
+            // The sample chosen is shown at once (on the notch and in the menu bar)
+            self?.notch?.refresh()
             self?.window?.prefsChanged()
             self?.notifier?.settingsChanged()
             self?.widgetChanged()
+            self?.updates?.prefsChanged()
         }
         // The Overview's weekly series go to the widget too
         Weekly.onDone = { [weak self] in self?.widgetChanged() }

@@ -1,5 +1,6 @@
 // Where the settings and the token are kept: ~/Library/Application Support/Headroom/desktop.json and the login keychain. Each
-// saved token is an item of its own ("read:<origin>#<slot>"), which only the settings file names.
+// saved token is an item of its own ("read:<origin>#<slot>"), which only the settings file names. Beside the settings, the last view
+// read (view-cache.json), without the token.
 
 import Foundation
 import HeadroomKit
@@ -21,6 +22,36 @@ final class KeychainKeep: Keep {
         else { return Settings() }
         s.url = normalizeBaseURL(s.url) ?? ""
         return s
+    }
+
+    /** The last view read, beside the settings */
+    private var cacheURL: URL? {
+        settingsURL?.deletingLastPathComponent().appendingPathComponent(VIEW_CACHE_FILE)
+    }
+
+    /** The view saved for the server `origin`; nil when there is none, it is too large, or it is another server's */
+    func loadCache(origin: String) -> CachedView? {
+        guard let url = cacheURL, let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber,
+              size.intValue <= MAX_VIEW_CACHE_BYTES, let data = try? Data(contentsOf: url) else { return nil }
+        return readViewCache(data, origin: origin)
+    }
+
+    /** Writes the view's file at once (a reader never sees half of it); whether it was written */
+    func writeCache(_ cache: JSON) -> Bool {
+        guard let url = cacheURL else { return false }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(cache.text.utf8).write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /** Removes the view's file (new settings never show the values of others) */
+    func deleteCache() {
+        guard let url = cacheURL else { return }
+        try? FileManager.default.removeItem(at: url)
     }
 
     func write(_ s: Settings) throws {

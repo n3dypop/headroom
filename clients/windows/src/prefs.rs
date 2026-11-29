@@ -64,6 +64,10 @@ pub struct Prefs {
     pub notify_alerts: bool,
     /// Notifications at planned times (shortly before a forecast run-out, and when a used-up limit resets)
     pub notify_reminders: bool,
+    /// The sample shown when the sample is chosen instead of the server (one of the widget's, by name)
+    pub demo_scenario: &'static str,
+    /// Asks GitHub once a day whether a newer version is out (off unless chosen)
+    pub check_updates: bool,
 }
 
 impl Default for Prefs {
@@ -82,6 +86,8 @@ impl Default for Prefs {
             alt_icons: Vec::new(),
             notify_alerts: true,
             notify_reminders: true,
+            demo_scenario: crate::demo::DEFAULT,
+            check_updates: false,
         }
     }
 }
@@ -161,6 +167,12 @@ impl Prefs {
             alt_icons: providers_in(v.get("alt_icons")),
             notify_alerts: flag("notify_alerts", d.notify_alerts),
             notify_reminders: flag("notify_reminders", d.notify_reminders),
+            demo_scenario: v
+                .get("demo_scenario")
+                .and_then(Value::as_str)
+                .and_then(crate::demo::scenario)
+                .unwrap_or(d.demo_scenario),
+            check_updates: flag("check_updates", d.check_updates),
         }
     }
 
@@ -182,6 +194,8 @@ impl Prefs {
         v.insert("alt_icons".into(), self.alt_icons.clone().into());
         v.insert("notify_alerts".into(), self.notify_alerts.into());
         v.insert("notify_reminders".into(), self.notify_reminders.into());
+        v.insert("demo_scenario".into(), self.demo_scenario.into());
+        v.insert("check_updates".into(), self.check_updates.into());
     }
 
     /** How much larger than normal the notch is drawn */
@@ -246,6 +260,10 @@ mod tests {
         assert_eq!(Prefs::from_value(&json!({ "position": -1 })).position, 50);
         assert_eq!(Prefs::from_value(&json!([1, 2])), Prefs::default());
         assert_eq!(Prefs::from_value(&json!({})), Prefs::default());
+        let sample = |v: Value| Prefs::from_value(&json!({ "demo_scenario": v })).demo_scenario;
+        assert_eq!(sample(json!("nochart")), "nochart");
+        assert_eq!(sample(json!("error")), "three", "not one the widget offers");
+        assert_eq!(sample(json!(3)), "three");
     }
 
     #[test]
@@ -264,6 +282,8 @@ mod tests {
             alt_icons: vec!["claude", "gemini"],
             notify_alerts: false,
             notify_reminders: false,
+            demo_scenario: "offline",
+            check_updates: true,
         };
         let mut m = Map::new();
         m.insert("url".into(), "https://a.example".into());

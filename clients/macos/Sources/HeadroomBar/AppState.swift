@@ -35,6 +35,8 @@ final class AppState {
     private var writtenChange: UInt64 = 0
     /** Whether the keychain has said whether the settings' token is there (read and written under the lock only) */
     private var tokenKnown = false
+    /** The data version and the time of the view the cache file holds (on the settings queue only, after init) */
+    private var cacheMark: (version: UInt64, at: Double)?
 
     private func isTokenKnown() -> Bool {
         with { _ in tokenKnown }
@@ -46,6 +48,11 @@ final class AppState {
         state.settings = settings
         // Until the keychain answers, a server with a token named is taken to have it (nothing is read before it answers)
         state.hasToken = settings.tokenSlot != 0 && !settings.url.isEmpty
+        // The values saved for this server, shown until the first read (live mode only)
+        if state.mode == .live, let cached = keep.loadCache(origin: settings.url) {
+            state.showCached(cached)
+            cacheMark = (cached.view.dataVersion, cached.savedAt)
+        }
     }
 
     func with<R>(_ f: (inout State) throws -> R) rethrows -> R {
@@ -74,12 +81,14 @@ final class AppState {
             let outcome: SaveError?
             do {
                 let (settings, has) = with { ($0.settings, $0.hasToken) }
+                var newSource = false
                 let saved = try State.persist(settings: settings, hasToken: has, url: url, token: token, demo: demo, keep: keep)
                 with { s in
                     let before = s.generation
                     s.apply(saved)
                     // New settings: the Overview's weekly series and events read for the old ones go at once
                     if s.generation != before { Weekly.forget(s.generation) }
+                    newSource = s.generation != before
                     // The save asked the keychain for these settings
                     tokenKnown = true
                     // The file now holds the prefs in use, if they didn't change meanwhile
@@ -88,6 +97,8 @@ final class AppState {
                         writtenChange = prefsChange
                     }
                 }
+                // Values read with other settings are never shown at a later start
+                if newSource { forgetCache() }
                 outcome = nil
             } catch let e as SaveError {
                 outcome = e
@@ -167,6 +178,8 @@ final class AppState {
                 let (settings, kept) = with { ($0.settings, $0.keptItems) }
                 let saved = try State.persistRemoval(settings: settings, kept: kept, keep: keep)
                 removal = saved.removal
+                // The values read with the token go with it
+                forgetCache()
                 with { s in
                     let before = s.generation
                     s.apply(saved)
@@ -190,6 +203,26 @@ final class AppState {
                 done(outcome, did)
                 self.onChange?()
             }
+        }
+    }
+
+    /** Deletes the cache file (on the settings queue) */
+    private func forgetCache() {
+        keep.deleteCache()
+        cacheMark = nil
+    }
+
+    /** Saves the view shown to the cache file, on the settings queue (after any save before it, which may have changed the settings):
+     * for the generation it was read in only, when its data version changed or the file is VIEW_CACHE_REFRESH_MS old */
+    private func saveCache(_ generation: UInt64) {
+        saving.async { [self] in
+            let now = Double(nowMs())
+            let job = with { s -> (String, JSON, UInt64)? in
+                guard s.generation == generation, s.mode == .live, s.cachedAt == nil, let body = s.body, let view = s.view else { return nil }
+                return (s.settings.url, body, view.dataVersion)
+            }
+            guard let (origin, body, version) = job, viewCacheDue(version, now: now, last: cacheMark) else { return }
+            if keep.writeCache(viewCacheJSON(savedAt: now, origin: origin, body: body)) { cacheMark = (version, now) }
         }
     }
 
@@ -254,6 +287,7 @@ final class AppState {
                     }
                     // Right after a view: the notifications' events and reminders (nothing read of its own accord)
                     if taken, let token { onViewRead?(generation, settings, token) }
+                    if taken { saveCache(generation) }
                 }
                 let wait = with { s in s.mode == .live ? max(1000, s.schedule.waitMs(monoMs())) : 3_600_000 }
                 changed()

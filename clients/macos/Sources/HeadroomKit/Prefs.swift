@@ -79,10 +79,15 @@ public struct Prefs: Equatable {
     /** Notifications of limit alerts (from the server's events) and of time reminders (from the view), as the widget's switches */
     public var notifyAlerts = true
     public var notifyReminders = true
+    /** The sample shown while it is chosen instead of the server: one of DEMO_SCENARIOS' names */
+    public var demoScenario = DEFAULT_DEMO
+    /** Ask GitHub once a day whether a newer version is out (off unless chosen) */
+    public var checkUpdates = false
 
     /** The keys, as written in desktop.json */
     public static let keys = ["display", "position", "size", "theme", "glass_backdrop", "glass_tint", "open_on", "fold_delay", "motion",
-                              "hide_fullscreen", "alt_icons", "notify_alerts", "notify_reminders"]
+                              "hide_fullscreen", "alt_icons", "notify_alerts", "notify_reminders", "demo_scenario",
+                              "check_updates"]
 
     public init() {}
 
@@ -111,6 +116,8 @@ public struct Prefs: Equatable {
         altIcons = PROVIDER_ORDER.filter { named.contains($0) }
         notifyAlerts = flag("notify_alerts", true)
         notifyReminders = flag("notify_reminders", true)
+        demoScenario = o["demo_scenario"]?.string.flatMap { n in DEMO_SCENARIOS.contains { $0.name == n } ? n : nil } ?? DEFAULT_DEMO
+        checkUpdates = flag("check_updates", false)
     }
 
     /** Whether the provider is to be drawn with its second icon */
@@ -141,6 +148,8 @@ public struct Prefs: Equatable {
             "alt_icons": .array(altIcons.map { .string($0) }),
             "notify_alerts": .bool(notifyAlerts),
             "notify_reminders": .bool(notifyReminders),
+            "demo_scenario": .string(demoScenario),
+            "check_updates": .bool(checkUpdates),
         ]
     }
 }

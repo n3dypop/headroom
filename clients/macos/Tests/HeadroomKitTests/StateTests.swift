@@ -209,6 +209,65 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(s.footer(now: 0).0, "Sample data (Settings to connect)")
     }
 
+    func testTheValuesSavedBeforeAreShownUntilARead() throws {
+        let now = 1_794_834_300_000.0
+        let body = demoBody(now)
+        let text = viewCacheJSON(savedAt: now - 25 * 60_000, origin: A, body: body).text
+        XCTAssertFalse(text.contains("token") || text.contains("slot"), text)
+        // Another server's values, or a view the widget would refuse, are never shown
+        XCTAssertNil(readViewCache(Data(text.utf8), origin: B))
+        XCTAssertNil(readViewCache(Data(text.utf8), origin: ""))
+        XCTAssertNil(readViewCache(Data(viewCacheJSON(savedAt: now, origin: A, body: .object(["view_version": .number(2)])).text.utf8), origin: A))
+        XCTAssertNil(readViewCache(Data("not json".utf8), origin: A))
+        let cached = try XCTUnwrap(readViewCache(Data(text.utf8), origin: A))
+        XCTAssertEqual(cached.savedAt, now - 25 * 60_000)
+        XCTAssertEqual(cached.body, body)
+        // Without a time it says it shows the last values
+        let undated = try XCTUnwrap(readViewCache(Data(#"{"origin":"\#(A)","view":\#(body.text)}"#.utf8), origin: A))
+        XCTAssertTrue(undated.savedAt.isNaN)
+
+        var s = State()
+        s.settings = Settings(url: A, tokenSlot: 1)
+        s.hasToken = true
+        let schedule = s.schedule
+        s.showCached(cached)
+        XCTAssertEqual(s.view?.dataVersion, cached.view.dataVersion)
+        XCTAssertEqual(s.footer(now: Int64(now)).0, "⚠\u{FE0E} Can't update · data from 25m ago")
+        XCTAssertTrue(s.footer(now: Int64(now)).1)
+        XCTAssertEqual(s.schedule, schedule, "showing them is not a read")
+        // A failed read keeps them, with the note
+        s.take(.failure(.network), now: Int64(now), mono: 1)
+        XCTAssertNotNil(s.view)
+        XCTAssertEqual(s.footer(now: Int64(now)).0, "⚠\u{FE0E} Can't update · data from 25m ago")
+        // A read replaces them as usual
+        s.take(.success(sanitizeView(body)), now: Int64(now), mono: 2, body: body)
+        XCTAssertNil(s.cachedAt)
+        XCTAssertEqual(s.footer(now: Int64(now)).0, "Read just now")
+        // Only in live mode, before the first read
+        s.showCached(cached)
+        XCTAssertNil(s.cachedAt)
+        var sample = State()
+        sample.settings.demo = true
+        sample.showCached(cached)
+        XCTAssertNil(sample.view)
+        // New settings drop them
+        var other = State()
+        other.settings = Settings(url: A, tokenSlot: 1)
+        other.hasToken = true
+        other.showCached(cached)
+        other.startOver()
+        XCTAssertNil(other.view)
+        XCTAssertNil(other.cachedAt)
+    }
+
+    func testTheCacheIsWrittenOnANewVersionOrEveryTenMinutes() {
+        XCTAssertTrue(viewCacheDue(3, now: 0, last: nil))
+        XCTAssertFalse(viewCacheDue(3, now: 9 * 60_000, last: (3, 0)))
+        XCTAssertTrue(viewCacheDue(4, now: 60_000, last: (3, 0)))
+        XCTAssertTrue(viewCacheDue(3, now: 11 * 60_000, last: (3, 0)))
+        XCTAssertTrue(viewCacheDue(3, now: 60_000, last: (3, .nan)), "a file that doesn't say when")
+    }
+
     func testSavingTheServerKeepsThePrefs() throws {
         let keep = FakeKeep()
         var s = State()

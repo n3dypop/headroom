@@ -35,6 +35,8 @@ const ID_URL_HINT: i32 = 17;
 const ID_LEAD: i32 = 18;
 const ID_URL_LABEL: i32 = 19;
 const ID_TOKEN_LABEL: i32 = 20;
+const ID_SAMPLE_LABEL: i32 = 21;
+const ID_SAMPLE: i32 = 22;
 // Placement
 const ID_SCREEN_LABEL: i32 = 30;
 const ID_SCREEN: i32 = 31;
@@ -68,6 +70,8 @@ const ID_FOLD_LABEL: i32 = 72;
 const ID_FOLD: i32 = 73;
 const ID_FULL: i32 = 74;
 const ID_STARTUP: i32 = 75;
+const ID_UPDATES: i32 = 76;
+const ID_UPDATES_HINT: i32 = 77;
 // Notifications
 const ID_NOTIFY_LABEL: i32 = 80;
 const ID_ALERTS: i32 = 81;
@@ -164,6 +168,8 @@ thread_local! {
     static LOADING: Cell<bool> = const { Cell::new(false) };
     /** The glass's choices apply (the Liquid Glass theme): else their labels are gray */
     static GLASS_ON: Cell<bool> = const { Cell::new(false) };
+    /** The sample is chosen in the Connection page (its list applies): else its label is gray */
+    static SAMPLE_ON: Cell<bool> = const { Cell::new(false) };
     /** The entry chosen in the sidebar's list before (which way the keyboard moved, past the heading) */
     static NAV_LAST: Cell<usize> = const { Cell::new(0) };
 }
@@ -276,6 +282,7 @@ fn load(dlg: HWND) {
         },
     );
     check(dlg, ID_DEMO, demo);
+    enable_sample(dlg, demo);
     set_text(
         dlg,
         ID_TOKEN_HINT,
@@ -335,6 +342,13 @@ fn load_prefs(dlg: HWND) {
     check(dlg, ID_FULL, p.hide_fullscreen);
     check(dlg, ID_ALERTS, p.notify_alerts);
     check(dlg, ID_REMINDERS, p.notify_reminders);
+    check(dlg, ID_UPDATES, p.check_updates);
+    fill_named(
+        dlg,
+        ID_SAMPLE,
+        &crate::demo::SCENARIOS.map(|(n, t)| (t, n)),
+        p.demo_scenario,
+    );
     load_icons(dlg, &p);
     check(dlg, ID_STARTUP, crate::startup::enabled());
     enable_glass(dlg, p.theme == Theme::Glass);
@@ -385,6 +399,15 @@ fn enable_glass(dlg: HWND, on: bool) {
     }
 }
 
+/** The sample's list only matters while the sample is chosen (its label only turns gray, as the glass's) */
+fn enable_sample(dlg: HWND, on: bool) {
+    SAMPLE_ON.with(|s| s.set(on));
+    unsafe {
+        let _ = EnableWindow(item(dlg, ID_SAMPLE), on);
+        let _ = InvalidateRect(Some(item(dlg, ID_SAMPLE_LABEL)), None, true);
+    }
+}
+
 /** The prefs as the controls show them */
 fn prefs_shown(dlg: HWND) -> Prefs {
     let d = crate::prefs();
@@ -408,6 +431,13 @@ fn prefs_shown(dlg: HWND) -> Prefs {
         hide_fullscreen: checked(dlg, ID_FULL),
         notify_alerts: checked(dlg, ID_ALERTS),
         notify_reminders: checked(dlg, ID_REMINDERS),
+        check_updates: checked(dlg, ID_UPDATES),
+        demo_scenario: selected(
+            dlg,
+            ID_SAMPLE,
+            &crate::demo::SCENARIOS.map(|(n, t)| (t, n)),
+            d.demo_scenario,
+        ),
         // A provider whose second icon isn't there now keeps its choice (the icon may come back)
         alt_icons: {
             let has = ALT_HAS.with(Cell::get);
@@ -425,13 +455,18 @@ fn prefs_shown(dlg: HWND) -> Prefs {
 /** A change in placement, appearance or behavior: shown at once, and saved unless `write` is false (the slider while it is
  * being dragged) */
 fn take_prefs(dlg: HWND, write: bool) {
+    take_prefs_saying(dlg, write, "Saved.");
+}
+
+/** The same, saying `done` when they were saved */
+fn take_prefs_saying(dlg: HWND, write: bool, done: &str) {
     if LOADING.with(Cell::get) {
         return;
     }
     let p = prefs_shown(dlg);
     enable_glass(dlg, p.theme == Theme::Glass);
     match crate::set_prefs(p, write) {
-        Ok(()) => set_text(dlg, ID_STATUS, if write { "Saved." } else { "" }),
+        Ok(()) => set_text(dlg, ID_STATUS, if write { done } else { "" }),
         Err(e) => set_text(
             dlg,
             ID_STATUS,
@@ -505,10 +540,15 @@ fn command(dlg: HWND, id: i32, code: u32) {
         ID_CLOSE => unsafe {
             let _ = DestroyWindow(dlg);
         },
+        ID_DEMO if code == BN_CLICKED => enable_sample(dlg, checked(dlg, ID_DEMO)),
         ID_SCREEN | ID_SIZE | ID_THEME | ID_TINT | ID_OPEN | ID_FOLD if code == CBN_SELCHANGE => {
             take_prefs(dlg, true)
         }
-        ID_BACKDROP | ID_MOTION | ID_FULL | ID_ALERTS | ID_REMINDERS if code == BN_CLICKED => {
+        // Beside the server's fields, which still need Save: nothing here says they were saved
+        ID_SAMPLE if code == CBN_SELCHANGE => take_prefs_saying(dlg, true, "Sample shown."),
+        ID_BACKDROP | ID_MOTION | ID_FULL | ID_ALERTS | ID_REMINDERS | ID_UPDATES
+            if code == BN_CLICKED =>
+        {
             take_prefs(dlg, true)
         }
         _ if ID_ALT.contains(&id) && code == BN_CLICKED => take_prefs(dlg, true),
@@ -802,13 +842,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                     ID_ALERTS_HINT,
                     ID_REMINDERS_HINT,
                     ID_NOTIFY_HINT,
+                    ID_UPDATES_HINT,
                     ID_POS_TOP,
                     ID_POS_MID,
                     ID_POS_BOTTOM,
                 ]
                 .contains(&id);
-                let off = !GLASS_ON.with(Cell::get)
-                    && [ID_BACKDROP + LABEL, ID_BACKDROP_HINT, ID_TINT_LABEL].contains(&id);
+                let off = (!GLASS_ON.with(Cell::get)
+                    && [ID_BACKDROP + LABEL, ID_BACKDROP_HINT, ID_TINT_LABEL].contains(&id))
+                    || (!SAMPLE_ON.with(Cell::get) && id == ID_SAMPLE_LABEL);
                 SetTextColor(
                     dc,
                     crate::details::colorref(if hint || off { c.sub } else { c.ink }),
@@ -1179,13 +1221,15 @@ fn controls() -> Vec<Control> {
         ),
         label("", ID_TOKEN_HINT, (X, 204, CW, 34), 1),
         check("Show sample data instead of the server", ID_DEMO, (X, 246, CW, 22), 1),
-        c("BUTTON", "Save", BS_DEFPUSHBUTTON as u32 | tab, ID_SAVE, (X, 286, 96, 28), 1),
+        label("Sample", ID_SAMPLE_LABEL, (X + 24, 280, 60, 18), 1),
+        c("COMBOBOX", "", list, ID_SAMPLE, (X + 88, 276, 320, 300), 1),
+        c("BUTTON", "Save", BS_DEFPUSHBUTTON as u32 | tab, ID_SAVE, (X, 318, 96, 28), 1),
         c(
             "BUTTON",
             "Remove token",
             BS_PUSHBUTTON as u32 | tab,
             ID_REMOVE,
-            (X + 104, 286, 120, 28),
+            (X + 104, 318, 120, 28),
             1,
         ),
         // Placement
@@ -1251,6 +1295,13 @@ fn controls() -> Vec<Control> {
             "Start Headroom when you sign in to Windows",
             ID_STARTUP,
             (X, 190, CW, 22),
+            4,
+        ),
+        check("Check for new versions", ID_UPDATES, (X, 220, CW, 22), 4),
+        label(
+            "Asks GitHub once a day which version is the newest; nothing else is sent.",
+            ID_UPDATES_HINT,
+            (X + 24, 244, CW - 24, 34),
             4,
         ),
         // Notifications

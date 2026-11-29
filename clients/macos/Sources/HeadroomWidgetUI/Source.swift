@@ -96,10 +96,11 @@ public struct WidgetSource {
         func home(_ layout: HomeLayout) -> WidgetPage {
             WidgetPage(content: .home(layout), icons: icons)
         }
-        func sample() -> WidgetPage {
-            guard let view = sanitizeView(demoBody(now)) else { return message(NOT_CONNECTED) }
-            return home(homeLayout(view, size: size, width: width, height: height, now: now, tz: tz, series: demoSeries(view, now), demo: true,
-                                   iconSlot: slot))
+        func sample(_ name: String = DEFAULT_DEMO) -> WidgetPage {
+            guard let view = sanitizeView(demoBody(now, name)) else { return message(NOT_CONNECTED) }
+            let saved = demoCachedAt(name, now)
+            return home(homeLayout(view, size: size, width: width, height: height, now: now, tz: tz, series: demoSeries(view, now, name),
+                                   cached: saved != nil, cachedAt: saved, demo: true, iconSlot: slot))
         }
         let s: WidgetSnapshot
         switch loaded {
@@ -109,7 +110,7 @@ public struct WidgetSource {
         }
         switch s.mode {
         case .setup: return preview ? sample() : message(NOT_CONNECTED)
-        case .sample: return sample()
+        case .sample: return sample(s.sample)
         case .live: break
         }
         guard let body = s.view else { return message(s.error ?? "No data yet") }

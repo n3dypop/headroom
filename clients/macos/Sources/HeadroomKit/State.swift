@@ -64,6 +64,8 @@ public struct Settings: Codable, Equatable {
         try c.encode(prefs.notifyReminders, forKey: SettingsKey("notify_reminders"))
         // Names in PROVIDER_ORDER's order, as strings
         try c.encode(prefs.altIcons, forKey: SettingsKey("alt_icons"))
+        try c.encode(prefs.demoScenario, forKey: SettingsKey("demo_scenario"))
+        try c.encode(prefs.checkUpdates, forKey: SettingsKey("check_updates"))
     }
 
     /** The same server and keychain item (what the token is read for; the prefs don't count) */
@@ -147,6 +149,9 @@ public struct State {
     public var body: JSON?
     public var error: String?
     public var fetchedAt: Int64?
+    /** While the view shown is the one saved before the app started (view-cache.json): when it was saved (NaN when the file
+     * doesn't say). nil once a read brought one */
+    public var cachedAt: Double?
 
     public init() {}
 
@@ -163,6 +168,16 @@ public struct State {
         body = nil
         error = nil
         fetchedAt = nil
+        cachedAt = nil
+    }
+
+    /** Shows the view saved before the app started, in live mode before the first read (the footer says they are the last values);
+     * showing it is not a read: the schedule is untouched */
+    public mutating func showCached(_ c: CachedView) {
+        guard mode == .live, view == nil, fetchedAt == nil else { return }
+        view = c.view
+        body = c.body
+        cachedAt = c.savedAt
     }
 
     /** Another server in the settings: its own wait (none for one never read) */
@@ -301,6 +316,7 @@ public struct State {
             }
             error = nil
             fetchedAt = now
+            cachedAt = nil
             schedule.succeeded(mono)
         case .success(nil):
             // A view the widget would refuse isn't shown either: the last one stays, and the error says why
@@ -315,9 +331,14 @@ public struct State {
     /** The line under the card: where the values come from and how old they are; and whether it warns */
     public func footer(now: Int64) -> (String, Bool) {
         switch mode {
-        case .demo: return ("Sample data (Settings to connect)", false)
+        case .demo:
+            // A sample of values that couldn't be updated says so, as the widget does
+            if let t = demoCachedAt(settings.prefs.demoScenario, Double(now)) { return (cachedNote(t, Double(now)), true) }
+            return ("Sample data (Settings to connect)", false)
         case .setup: return (ReadError.notSetUp.text, true)
         case .live:
+            // The values saved before, until a read brings new ones (a failed read keeps them, with this note)
+            if let t = cachedAt { return (cachedNote(t, Double(now)), true) }
             if let e = error { return ("⚠ \(e)", true) }
             guard let at = fetchedAt else { return ("Reading…", false) }
             let minutes = Int64((Double(now - at) / 60_000).rounded(.down))
