@@ -1,8 +1,13 @@
-//! The Overview's weekly series and events: read from the server only while the Overview is shown, at most every 5 minutes and off
-//! the window's thread (the view's read is not held up), and let go when the window closes. A series is kept with the account
-//! boundary it was read under, so one read under another account is never drawn with the view.
+//! The Overview's weekly series and events: read from the server only while the Overview is shown, off the window's thread (the
+//! view's read is not held up), on a schedule of their own like the view's (5 minutes after a read; after failures in a row 10,
+//! 20, then 30), which outlives the window, so closing and opening it again never reads sooner. What was read (a few kilobytes) is
+//! kept for the settings it was read for, so the window opened again within the wait shows it; a read under way when the window
+//! closes stops before its next request. A series is kept with the account boundary it was read under, so one read under another
+//! account is never drawn with the view.
 
 use crate::model::{default_providers, View};
+use crate::schedule::Schedule;
+use crate::server::ReadError;
 use crate::week::{self, Event, Point, TREND_HOURS, TREND_WINDOW};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,8 +16,6 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
 /** Told to the Overview when a read is over */
 pub const WM_APP_WEEK: u32 = WM_APP + 5;
-/** The least time between reads */
-const EVERY_MS: i64 = 5 * 60_000;
 
 /** What was read: each provider's series with the boundary it was read under, and the events (None: they couldn't be read) */
 pub struct Read {
@@ -20,55 +23,62 @@ pub struct Read {
     pub events: Option<Vec<Event>>,
 }
 
+#[derive(Default)]
 struct State {
-    /** The settings' generation it was read for */
-    generation: u64,
-    /** When the last read started (the app's clock) */
-    started: i64,
+    /** The server the schedule is for (another server starts a schedule of its own) */
+    url: String,
+    schedule: Schedule,
     busy: bool,
-    got: Option<Read>,
+    /** What was read, and the settings' generation it was read for */
+    got: Option<(u64, Read)>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
-/** Moves on when the window closes: a read started before is dropped */
+/** Moves on when the window closes: a read under way stops before its next request, and what it read is not kept */
 static OPEN: AtomicU64 = AtomicU64::new(0);
 
-/** Reads again when the last read is 5 minutes old or was for other settings (none while one is under way). Live mode only */
+/** Reads when the schedule allows it and no read is under way. Live mode only */
 pub fn want(hwnd: HWND, view: &Arc<View>) {
     let Some((generation, url, settings)) = crate::live_job() else {
         return;
     };
     let now = crate::mono_ms();
     let Ok(mut s) = STATE.lock() else { return };
-    let kept = match s.take() {
-        Some(st) if st.generation == generation => {
-            if st.busy || now - st.started < EVERY_MS {
-                *s = Some(st);
-                return;
-            }
-            st.got
-        }
-        _ => None,
-    };
-    *s = Some(State {
-        generation,
-        started: now,
-        busy: true,
-        got: kept,
-    });
+    let st = s.get_or_insert_with(State::default);
+    if st.url != url {
+        *st = State {
+            url: url.clone(),
+            ..State::default()
+        };
+    }
+    // Under way, or not yet time (a wait holds for new settings on the same server too)
+    if st.busy || !st.schedule.may_read(now) {
+        return;
+    }
+    // What was read for other settings is not shown again
+    if st.got.as_ref().is_some_and(|(g, _)| *g != generation) {
+        st.got = None;
+    }
+    st.busy = true;
     drop(s);
     let epoch = OPEN.load(Ordering::SeqCst);
     let view = view.clone();
     let to = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let read = crate::server::read_token(&settings).map(|token| fetch(&url, &token, &view));
+        let open = || OPEN.load(Ordering::SeqCst) == epoch;
+        let result = crate::server::read_token(&settings)
+            .ok_or(ReadError::NotSetUp)
+            .and_then(|token| fetch(&url, &token, &view, &open));
+        let now = crate::mono_ms();
         if let Ok(mut s) = STATE.lock() {
-            if OPEN.load(Ordering::SeqCst) == epoch {
-                if let Some(st) = s.as_mut().filter(|st| st.generation == generation) {
-                    st.busy = false;
-                    if read.is_some() {
-                        st.got = read;
+            if let Some(st) = s.as_mut().filter(|st| st.url == url) {
+                st.busy = false;
+                match result {
+                    Ok(read) => {
+                        st.schedule.succeeded(now);
+                        st.got = Some((generation, read));
                     }
+                    Err(_) => st.schedule.failed(now),
                 }
             }
         }
@@ -78,13 +88,11 @@ pub fn want(hwnd: HWND, view: &Arc<View>) {
     });
 }
 
-/** The events, and the series of the providers the details show that have a weekly limit and a known boundary */
-fn fetch(url: &str, token: &str, view: &View) -> Read {
+/** The events, and the series of the providers the details show that have a weekly limit and a known boundary. A failed request
+ * (the server busy, not reached, …) fails the read, so the wait grows; one that the window's closing stopped, too */
+fn fetch(url: &str, token: &str, view: &View, open: &dyn Fn() -> bool) -> Result<Read, ReadError> {
     let now = crate::now_ms() as f64;
-    let events = crate::server::read_events(url, token)
-        .ok()
-        .and_then(|b| week::sanitize_events(&b))
-        .map(|e| e.events);
+    let events = week::sanitize_events(&crate::server::read_events(url, token)?).map(|e| e.events);
     let mut series = Vec::new();
     for p in default_providers(view) {
         let weekly = view
@@ -93,9 +101,10 @@ fn fetch(url: &str, token: &str, view: &View) -> Read {
         let Some(boundary) = view.boundary(p).filter(|_| weekly) else {
             continue;
         };
-        let Ok(body) = crate::server::read_history(url, token, p) else {
-            continue;
-        };
+        if !open() {
+            return Err(ReadError::NotSetUp);
+        }
+        let body = crate::server::read_history(url, token, p)?;
         if !week::same_account(view, p, &body) {
             continue;
         }
@@ -103,7 +112,7 @@ fn fetch(url: &str, token: &str, view: &View) -> Read {
             series.push((p, boundary.to_string(), points));
         }
     }
-    Read { series, events }
+    Ok(Read { series, events })
 }
 
 /** What was read for the settings in use, if anything: the series drawn with this view (same boundaries) and the events */
@@ -116,8 +125,9 @@ pub fn with<R>(
     let got = s
         .as_ref()
         .and_then(|s| s.as_ref())
-        .filter(|st| Some(st.generation) == generation)
-        .and_then(|st| st.got.as_ref());
+        .and_then(|st| st.got.as_ref())
+        .filter(|(g, _)| Some(*g) == generation)
+        .map(|(_, r)| r);
     let series: Vec<(&'static str, Vec<Point>)> = got
         .map(|g| {
             g.series
@@ -130,10 +140,7 @@ pub fn with<R>(
     f(&series, got.and_then(|g| g.events.as_deref()))
 }
 
-/** The window closed: what was read goes, and a read under way is dropped when it ends */
+/** The window closed: a read under way stops before its next request */
 pub fn close() {
     OPEN.fetch_add(1, Ordering::SeqCst);
-    if let Ok(mut s) = STATE.lock() {
-        *s = None;
-    }
 }

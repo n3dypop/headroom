@@ -520,8 +520,8 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      last 15 minutes, hour and day, and the recent use). Under them, as on the details screen, are **Weekly usage** (this week's
      chart of each provider's weekly limit, from Sunday, with its resets, an even pace and the forecast) and **History** (the
      last 30 events of the past 8 days: limits reached, resets, warnings, sign-in needed). These two are read from the server
-     only while the Overview is shown, at most every 5 minutes, and let go when the window closes; the sample data has the
-     chart only. It scrolls with the wheel or the keys. **Ctrl+Tab** moves between
+     only while the Overview is shown, at most every 5 minutes (after failures in a row, every 10, 20, then 30 minutes, as the
+     values are); the sample data has the chart only. It scrolls with the wheel or the keys. **Ctrl+Tab** moves between
      the pages, as between tabs; **Esc** closes the window. On a small screen it is made shorter to fit, but never shorter than its
      settings need (about 420 px of content after scaling): on a screen lower than that, its bottom reaches past the screen's.
      A known limit in this preview: it is never narrower than about 860 px after scaling either, so on a narrower screen (an
