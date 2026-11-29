@@ -540,7 +540,9 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      - They show as the tray icon's notifications, one at a time; Windows' own notification settings (and Do not disturb) decide how
        they appear, and a click on one opens the Overview. What was told is kept in `%APPDATA%\Headroom\notify.json` (never the
        token); a new server or token starts afresh.
-   - **Connection:** the Worker URL, the read token, and the sample data.
+   - **Connection:** the Worker URL, the read token, and the sample data. With **Show sample data instead of the server**, **Sample**
+     picks any of the iPhone widget's samples (Everyday, Gemini off, Runs out, Limit reached, Reset passed, Not used yet, Weekly
+     only, Old values, Can't update, Needs you, Just set up), shown at once in the notch, the tray and the Overview.
    - **Placement:** the screen (automatic is the one furthest right), the position along the edge, and the size.
    - **Appearance:** the theme (as Windows' apps are, dark, light, or **Liquid Glass**) and the animations. Liquid Glass blurs and
      bends what is behind the notch: while the notch is open it reads the part of the screen right behind it, in memory only, and
@@ -551,7 +553,14 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      leaves, hiding it while a full-screen app (a game, a video) is in front, and starting Headroom when you sign in to Windows (a
      `Headroom` value in your user's Run key, removed when you turn it off). Started that way, it is kept running: if it ends
      abnormally (a crash, or ended from Task Manager) it starts again after a short wait, at most 5 times in 30 minutes. **Quit
-     Headroom** ends it for the session.
+     Headroom** ends it for the session. **Check for new versions** is off unless you turn it on: then Headroom asks GitHub once a
+     day which release is the newest (the request carries nothing about you, your server or your token), tells you once when a
+     newer one is out, and puts **Update to vX.Y.Z…** at the top of the tray menu, which opens that release's page. What it knows is
+     kept in `update.json` beside the settings.
+   - **The last values:** Headroom keeps the last view it read in `view-cache.json` beside its settings (the server's address, when
+     it was saved and the view as the server sent it; never the token). At the next start it shows those values at once, for the
+     same server only, under the widget's note (**⚠︎ Can't update · data from 25m ago**) until a read works. Showing them never
+     counts as a read. Another server or token, or **Remove token**, deletes the file.
 6. **Provider icons** (optional): put `claude.png`, `codex.png` and `gemini.png` (as in section 3) in `%APPDATA%\Headroom\icons\`,
    and a second set with the same names in `%APPDATA%\Headroom\icons\alt\`. They take the place of built-in ones, and are read
    again when you open **Settings**. As on the widget, **Settings › Appearance › Icons** switches each provider to its second icon.
@@ -606,7 +615,9 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
    its menu lists each provider with **Open Headroom**, **Refresh now**, **Settings…** and **Quit Headroom**. On a trackpad, the
    card's rows scroll when they don't fit. **Open Headroom** opens the same window as on Windows (its pages in a list on the left;
    **Ctrl+Tab**, or **Cmd+]** and **Cmd+[**, move between them).
-5. **Settings** has the same five sections as on Windows (section 6, step 5). **Notifications** are macOS notifications: the first
+5. **Settings** has the same five sections as on Windows (section 6, step 5), with the samples, **Check for new versions** and the
+   last values kept in `~/Library/Application Support/Headroom/` (the last values reach the widget too; a copy built without a
+   bundle version never checks for new versions). **Notifications** are macOS notifications: the first
    time, macOS asks whether Headroom may send them; if they are turned off there, the page says so and opens System Settings ›
    Notifications › Headroom. They are grouped by provider, a click opens the Overview, and what was told is kept in
    `~/Library/Application Support/Headroom/notify.json`. On macOS 26 and later, **Liquid Glass** is the system's
