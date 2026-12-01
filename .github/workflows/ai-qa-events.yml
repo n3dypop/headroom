@@ -1,20 +1,12 @@
 # Event-driven AI QA caller workflow (Layer 1 PR review / Layer 4 ai-fix / Layer 5 ai-prototype).
-#
-# Initial rollout note:
-#   Automatic PR triggers (`opened, synchronize, reopened`) are disabled until `ANTHROPIC_API_KEY`
-#   and `OPENAI_API_KEY` repository secrets are configured. Once both secrets are set, change
-#   `pull_request.types` below to `[opened, synchronize, reopened, labeled]` to enable automatic
-#   Layer 1 PR review on every non-draft pull request.
-#
-# Security: uses `pull_request` only (never the privileged target-branch PR trigger) with same-repo
-# fork guards and OWNER/MEMBER/COLLABORATOR checks on issue-triggered jobs.
+# Contracts (engineering.md & product.md) are loaded from the remote `autopilot-config` branch.
 
 name: AI QA (events)
 
 on:
   pull_request:
     types: [labeled]
-    # After setting ANTHROPIC_API_KEY and OPENAI_API_KEY secrets, switch to:
+    # After verifying ANTHROPIC_API_KEY and OPENAI_API_KEY secrets, switch to:
     # types: [opened, synchronize, reopened, labeled]
   issues:
     types: [labeled]
@@ -34,7 +26,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer1-pr-review.yml@47835b67f393b8588f4c28b6117e7c88177c6667 # v0.1.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer1-pr-review.yml@97c8cde23c75c7d2f3a060cdeca616016345ce6f # v0.2.0
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -57,7 +49,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer4-label-fix.yml@47835b67f393b8588f4c28b6117e7c88177c6667 # v0.1.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer4-label-fix.yml@97c8cde23c75c7d2f3a060cdeca616016345ce6f # v0.2.0
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -80,7 +72,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer5-prototype.yml@47835b67f393b8588f4c28b6117e7c88177c6667 # v0.1.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer5-prototype.yml@97c8cde23c75c7d2f3a060cdeca616016345ce6f # v0.2.0
     with:
       repo_tier: 'A'
       runtime: 'node'

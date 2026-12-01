@@ -1,16 +1,10 @@
 # Scheduled & manual AI QA caller workflow (Layer 2 nightly tests / Layer 3 audit / Layer 5 product evolution).
-#
-# Initial rollout note:
-#   Cron schedules are commented out until `ANTHROPIC_API_KEY` and `OPENAI_API_KEY` secrets are set
-#   and verified with a manual `workflow_dispatch` run. Uncomment `schedule:` below when ready:
-#     '0 18 * * 1,3,5'  3x/week (Mon/Wed/Fri) -> Layer 2 nightly tests (Tier A)
-#     '0 20 1 * *'      monthly (1st)         -> Layer 5 UX friction audit
-#     '0 21 1 * *'      monthly (1st)         -> Layer 5 PM ideation (`gpt-6.2-astra` `xhigh`)
+# Contracts (engineering.md & product.md) are loaded from the remote `autopilot-config` branch.
 
 name: AI QA (schedules)
 
 on:
-  # Uncomment after configuring ANTHROPIC_API_KEY and OPENAI_API_KEY repository secrets:
+  # Uncomment after verifying ANTHROPIC_API_KEY and OPENAI_API_KEY repository secrets:
   # schedule:
   #   - cron: '0 18 * * 1,3,5'
   #   - cron: '0 20 1 * *'
@@ -50,7 +44,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer2-nightly-tests.yml@47835b67f393b8588f4c28b6117e7c88177c6667 # v0.1.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer2-nightly-tests.yml@97c8cde23c75c7d2f3a060cdeca616016345ce6f # v0.2.0
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -72,7 +66,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer3-weekly-audit.yml@47835b67f393b8588f4c28b6117e7c88177c6667 # v0.1.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer3-weekly-audit.yml@97c8cde23c75c7d2f3a060cdeca616016345ce6f # v0.2.0
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -94,7 +88,7 @@ jobs:
       discussions: write
       issues: read
       pull-requests: read
-    uses: n3dypop/repo-autopilot/.github/workflows/layer5-product-evolve.yml@47835b67f393b8588f4c28b6117e7c88177c6667 # v0.1.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer5-product-evolve.yml@97c8cde23c75c7d2f3a060cdeca616016345ce6f # v0.2.0
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -118,7 +112,7 @@ jobs:
       discussions: write
       issues: read
       pull-requests: read
-    uses: n3dypop/repo-autopilot/.github/workflows/layer5-product-evolve.yml@47835b67f393b8588f4c28b6117e7c88177c6667 # v0.1.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer5-product-evolve.yml@97c8cde23c75c7d2f3a060cdeca616016345ce6f # v0.2.0
     with:
       repo_tier: 'A'
       runtime: 'node'
