@@ -819,8 +819,14 @@ pub fn is_program(path: &Path) -> bool {
             .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
     }
     let mut magic = [0u8; 4];
-    let read = std::fs::File::open(path)
-        .and_then(|mut f| std::io::Read::read_exact(&mut f, &mut magic))
+    let read = open_no_wait(path)
+        .and_then(|mut f| {
+            // A regular file only (the handle opened, so a swap after a check of the path doesn't count)
+            if !f.metadata()?.is_file() {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            std::io::Read::read_exact(&mut f, &mut magic)
+        })
         .is_ok();
     read && [
         [0x7f, b'E', b'L', b'F'],
@@ -831,6 +837,25 @@ pub fn is_program(path: &Path) -> bool {
         [0xca, 0xfe, 0xba, 0xbe],
     ]
     .contains(&magic)
+}
+
+/// Opened for reading without waiting (a FIFO put in its place would otherwise wait for a writer)
+#[cfg(unix)]
+fn open_no_wait(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(not(target_os = "macos"))]
+    const O_NONBLOCK: i32 = 0o4000;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_no_wait(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
 }
 
 /// Classify a run of `agy usage`. Launch failures and failures shown to have used nothing are ordinary; anything that can't be confirmed
@@ -1061,13 +1086,18 @@ pub const OFFLINE_FORM_VERSIONS: &[&str] = &["1.5.22"];
 /// load code assist response: Post ...: ... dial tcp ...", nothing of a crash. Any other failure (signed out among them: its form
 /// isn't confirmed) stays unconfirmed
 fn quota_fetch_failed(stderr: &str, code: Option<i32>) -> bool {
-    const PREFIX: &str = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post ";
-    let text = stderr.trim();
-    let lower = text.to_ascii_lowercase();
+    const PREFIX: &str = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": ";
+    // One line ending in a line break at most: no other control character (a carriage return could hide a second message)
+    let text = stderr.strip_suffix('\n').unwrap_or(stderr);
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    let Some(transport) = text.strip_prefix(PREFIX) else {
+        return false;
+    };
+    let lower = transport.to_ascii_lowercase();
     code == Some(1)
-        && text.starts_with(PREFIX)
-        && text.contains("dial tcp")
-        && !text.contains('\n')
+        && !text.chars().any(char::is_control)
+        // The request didn't connect: Go's dialer, directly or through a proxy
+        && (transport.starts_with("dial tcp") || transport.starts_with("proxyconnect tcp: dial tcp"))
         && !["panic", "goroutine", "fatal error", "success"]
             .iter()
             .any(|w| lower.contains(w))
@@ -1249,8 +1279,11 @@ pub struct GeminiProvider {
     fetch_hold_until_ms: i64,
     /// The clock read once the state file is locked and read again (None in tests: the time passed to collect)
     clock: Option<fn() -> i64>,
-    /// Windows 11 (default_on_os), once asked. Tests set it
+    /// Windows 11 (default_on_os), once asked. Tests start with "no" (never asking the registry) and set it
     verified_os: Option<bool>,
+    /// Run right before the last look at the executable (tests: a swap at that moment)
+    #[cfg(test)]
+    before_last_check: Option<Box<dyn FnMut() + Send>>,
     /// Clock epoch read when the current collect started (clock.rs)
     epoch: Option<u64>,
     /// What the last collect did with an acceptance: Some(true) once saved, Some(false) if it couldn't be made or saved
@@ -1298,7 +1331,9 @@ impl GeminiProvider {
             same_pending: false,
             fetch_hold_until_ms: 0,
             clock: None,
-            verified_os: None,
+            verified_os: cfg!(test).then_some(false),
+            #[cfg(test)]
+            before_last_check: None,
             epoch: crate::clock::usable_epoch(home),
             accepted: None,
             checked_bin: None,
@@ -1849,7 +1884,23 @@ impl GeminiProvider {
             return;
         }
         let _ = std::fs::create_dir_all(self.home.join("gemini-cwd"));
-        // The go checked again right before the launch, after the save (a sleep while saving): past it, nothing is launched
+        #[cfg(test)]
+        if let Some(mut f) = self.before_last_check.take() {
+            f();
+        }
+        // The executable checked again: one replaced since its version was checked (an agy older than `agy usage` may take `usage`
+        // for a prompt) isn't launched, and its version is asked again next round
+        if self.checked_bin.as_ref() != Some(&bin_id(bin)) {
+            self.state.usage_in_flight_ms = None;
+            self.state.last_attempt_ms = before;
+            let _ = self.save();
+            self.log.log(
+                "gemini: agy changed after its version was checked; not fetched (checked again next round)",
+            );
+            return;
+        }
+        // The go checked again right before the launch, after the save and the look at the executable (either may be slow): past
+        // it, nothing is launched
         let launch_now = self.clock.map_or(now, |clock| clock());
         if self.deadline_passed(launch_now) {
             self.state.usage_in_flight_ms = None;
@@ -1857,17 +1908,6 @@ impl GeminiProvider {
             let _ = self.save();
             self.log.log(
                 "gemini: the fetch turn came too long ago; not fetched (asked again next round)",
-            );
-            return;
-        }
-        // The executable checked again right before the launch: one replaced since its version was checked (an agy older than
-        // `agy usage` may take `usage` for a prompt) isn't launched, and its version is asked again next round
-        if self.checked_bin.as_ref() != Some(&bin_id(bin)) {
-            self.state.usage_in_flight_ms = None;
-            self.state.last_attempt_ms = before;
-            let _ = self.save();
-            self.log.log(
-                "gemini: agy changed after its version was checked; not fetched (checked again next round)",
             );
             return;
         }
@@ -2501,6 +2541,8 @@ mod tests {
         bin: Option<Option<PathBuf>>,
         /// Executables /usage ran with
         ran: Vec<PathBuf>,
+        /// What each run was told of its offline failure's form
+        offline: Vec<bool>,
         /// Run while /usage runs (an input or a refusal arriving meanwhile)
         during: Option<During>,
     }
@@ -2527,11 +2569,12 @@ mod tests {
             &mut self,
             bin: &Path,
             _cwd: &Path,
-            _offline_known: bool,
+            offline_known: bool,
         ) -> Result<Value, UsageError> {
             let during = {
                 let mut c = self.0.lock().unwrap();
                 c.usages += 1;
+                c.offline.push(offline_known);
                 c.ran.push(bin.to_path_buf());
                 c.during.take()
             };
@@ -3218,6 +3261,37 @@ mod tests {
     }
 
     #[test]
+    fn the_offline_form_is_known_only_on_windows_11_with_agy_1_5_22() {
+        let run = |version: &str, os: bool| {
+            let h = home(&format!("offline-{version}-{os}"));
+            let fake = Fake::default();
+            fake.0.lock().unwrap().version = Some(Ok(version.into()));
+            identify(&h, "a@example.com", NOW);
+            let mut p = provider(&h, &fake);
+            p.verified_os = Some(os);
+            p.collect(NOW, false);
+            let c = fake.0.lock().unwrap();
+            c.offline.clone()
+        };
+        assert_eq!(run("1.5.22", true), [true]);
+        assert_eq!(run("1.5.22", false), [false]);
+        assert_eq!(run("1.5.23", true), [false]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_agys_place_is_passed_over_without_waiting() {
+        let h = home("fifo");
+        let fifo = h.join("agy");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(!is_program(&fifo));
+    }
+
+    #[test]
     fn the_arguments_run_the_quota_command_never_print_mode() {
         assert_eq!(usage_args(), ["usage", "--output-format", "json"]);
         assert!(!usage_args().iter().any(|a| a == "-p" || a.starts_with('/')));
@@ -3230,6 +3304,21 @@ mod tests {
             classify(out("", offline, Some(1))),
             Err(UsageError::Retry(Diag::FetchFailed))
         ));
+        // Through a proxy, as seen on a real machine, and ended with CRLF
+        let proxied = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": proxyconnect tcp: dial tcp 127.0.0.1:9: connectex: No connection could be made because the target machine actively refused it.\r\n";
+        assert!(matches!(
+            classify(out("", proxied, Some(1))),
+            Err(UsageError::Retry(Diag::FetchFailed))
+        ));
+        // A carriage return in the middle, or a dial error that isn't the request's own failure: not that form
+        let hidden = offline.replace("connectex", "x\rpanic: y");
+        let later = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": EOF after dial tcp\n";
+        for stderr in [hidden.as_str(), later] {
+            assert!(
+                matches!(classify(out("", stderr, Some(1))), Err(UsageError::Stop(_))),
+                "{stderr:?}"
+            );
+        }
         // Not where it was seen (another OS or agy version): a safety stop
         assert!(matches!(
             classify_usage_output(out("", offline, Some(1)), false),
@@ -4058,22 +4147,6 @@ mod tests {
         assert_eq!(fake.usages(), 1);
     }
 
-    /// The executable the next clock reading replaces (the reading right before the launch), and the readings so far
-    static SWAP_AT_LAUNCH: std::sync::Mutex<(Option<PathBuf>, u32)> =
-        std::sync::Mutex::new((None, 0));
-
-    fn swapping_clock() -> i64 {
-        let mut s = SWAP_AT_LAUNCH.lock().unwrap();
-        s.1 += 1;
-        // The collect's own reading first, then the one right before the launch
-        if s.1 == 2
-            && let Some(bin) = s.0.take()
-        {
-            std::fs::write(bin, b"an older one").unwrap();
-        }
-        NOW
-    }
-
     #[test]
     fn an_executable_replaced_after_its_version_check_isnt_launched() {
         let h = home("swap-at-launch");
@@ -4087,19 +4160,19 @@ mod tests {
         }
         identify(&h, "a@example.com", NOW);
         let mut p = provider(&h, &fake);
-        *SWAP_AT_LAUNCH.lock().unwrap() = (Some(bin.clone()), 0);
-        p.clock = Some(swapping_clock);
+        let swapped = bin.clone();
+        p.before_last_check = Some(Box::new(move || {
+            std::fs::write(&swapped, b"an older one").unwrap()
+        }));
         p.collect(NOW, false);
-        assert_eq!(
-            SWAP_AT_LAUNCH.lock().unwrap().1,
-            2,
+        assert!(
+            p.before_last_check.is_none(),
             "swapped right before the launch"
         );
         assert_eq!(fake.0.lock().unwrap().versions, 1);
         assert_eq!(fake.usages(), 0, "not launched");
         assert_eq!(p.state.usage_in_flight_ms, None);
         // next round: its version asked again
-        p.clock = None;
         p.collect(NOW + 10 * MINUTE_MS, false);
         assert_eq!(fake.0.lock().unwrap().versions, 2);
     }
