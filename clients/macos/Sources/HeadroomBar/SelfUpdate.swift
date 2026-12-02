@@ -237,12 +237,12 @@ enum SelfUpdate {
     }
 
     /** Started again by an update: waits for the copy before to end, so this one can take the one-per-sign-in lock. However long
-     * that takes (its quitting may wait on the keychain asking the user, over a sleep of the Mac): it is looked for every 0.1 s, and
-     * its number isn't given to a new process that soon */
+     * that takes (its quitting may wait on the keychain asking the user, over a sleep of the Mac): it started this one, so it has
+     * ended once it is no longer this one's parent (also when what started it never collects it, and whatever gets its number) */
     static func waitForTheCopyBefore() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: AFTER_FLAG), i + 1 < args.count, let pid = pid_t(args[i + 1]), pid > 1 else { return }
-        while kill(pid, 0) == 0 {
+        while getppid() == pid {
             usleep(100_000)
         }
     }
