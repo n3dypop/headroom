@@ -32,6 +32,8 @@ final class Notifier: NSObject {
     private var written: JSON?
     /** The last write failed (used on the writing queue) */
     private var unsaved = false
+    /** The data version of the view the reminders were last planned from */
+    private var plannedVersion: UInt64?
     /** Set only while a reminder is planned */
     private var timer: DispatchSourceTimer?
     private var timerAt: Double?
@@ -153,11 +155,14 @@ final class Notifier: NSObject {
         }
         let plan = now.view.map { reminderPlan($0, t, TimeZone.current) }
         if let plan, let view = now.view {
+            // A view not planned from before: a reminder long past its time (the Mac slept) is planned again only from one
+            let fresh = plannedVersion != view.dataVersion
+            plannedVersion = view.dataVersion
             // A provider whose account switched since a reset reminder was planned: that reminder was for the other account
             state.plan(plan, now: t, gen: generationMark(now.generation), switched: { r in
                 guard let was = r.boundary, let current = view.boundary(r.provider) else { return false }
                 return was != current
-            })
+            }, fresh: fresh)
         }
         guard decided else {
             // Held until the system answers (then this runs again)

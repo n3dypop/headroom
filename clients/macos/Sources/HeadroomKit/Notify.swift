@@ -615,9 +615,10 @@ public struct NotifyState: Equatable {
 
     /** Takes a new plan: a reminder still planned keeps its identifier (its time follows the plan), one fired is never planned again in
      * its cycle, one no longer planned goes (a fired one is kept as a record). One for another account is a reminder of its own.
-     * `switched`: whether a reminder's provider has switched accounts since it was planned (its reset is then the other account's) */
+     * `switched`: whether a reminder's provider has switched accounts since it was planned (its reset is then the other account's).
+     * `fresh`: the plan is from a view not planned from before; one long past its time (the Mac slept) is planned again only then */
     public mutating func plan(_ plan: [PlannedReminder], now: Double, gen: String, op: () -> String = randomMark,
-                              switched: (ReminderRecord) -> Bool = { _ in false }) {
+                              switched: (ReminderRecord) -> Bool = { _ in false }, fresh: Bool = true) {
         var used = Set<Int>()
         var out: [ReminderRecord] = []
         for item in plan {
@@ -629,6 +630,7 @@ public struct NotifyState: Equatable {
             if let i = match {
                 used.insert(i)
                 var r = reminders[i]
+                if !r.fired && !fresh && r.fireAt <= now - REMINDER_WAIT_MS { continue }
                 if !r.fired {
                     r.windowId = item.windowId
                     r.cycle = item.cycle

@@ -241,6 +241,17 @@ final class NotifyTests: XCTestCase {
         var due = NotifyState(key: "k")
         due.plan([runout], now: t - 1000, gen: generationMark(4))
         XCTAssertEqual(due.fireDue(now: t + 10 * 60_000).count, 1)
+        // Long past its time and planned again from the same view (a timer after the Mac slept): not shown; from a new view: now
+        var slept = NotifyState(key: "k")
+        slept.plan([runout], now: t - 1000, gen: generationMark(4))
+        var again = runout
+        again.fireAt = t + 12 * 60_000
+        slept.plan([again], now: t + 12 * 60_000, gen: generationMark(4), fresh: false)
+        XCTAssertEqual(slept.reminders, [])
+        var woke = NotifyState(key: "k")
+        woke.plan([runout], now: t - 1000, gen: generationMark(4))
+        woke.plan([again], now: t + 12 * 60_000, gen: generationMark(4), fresh: true)
+        XCTAssertEqual(woke.fireDue(now: t + 12 * 60_000).count, 1)
         // A run-out reminder the plan dropped goes, even just due (its forecast eased)
         var eased = NotifyState(key: "k")
         eased.plan([runout], now: t - 1000, gen: generationMark(4))
