@@ -36,7 +36,7 @@ use crate::time::{MINUTE_MS, iso_from_ms};
 
 pub const OUTBOX_FILE: &str = "outbox.json";
 /// Protocol of this agent's writes (header Headroom-Protocol). A Worker of a later protocol refuses it with 426
-const AGENT_PROTOCOL: &str = "3";
+pub const AGENT_PROTOCOL: &str = "3";
 /// An agent the destination refused as outdated (426) sends again this often, with no fetch (the destination may have been updated)
 const OUTDATED_RECHECK_MS: i64 = 60 * 60 * 1000;
 /// While outbox.json can't be read, how soon it is read again

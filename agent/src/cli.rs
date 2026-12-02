@@ -33,6 +33,8 @@ Usage:
   headroom install | uninstall            Register autostart and start / stop and unregister
                                           (install copies the executable to ~/.headroom/bin)
   headroom start | stop                   Start / stop the background agent (stop waits for the current fetch to finish)
+  headroom update [--check]               Install the newest release, checked with its signature (--check only tells
+                                          whether one is out; the executables replaced are kept in ~/.headroom/previous)
   headroom version
 
 State lives in ~/.headroom (override with HEADROOM_HOME).";
@@ -56,6 +58,7 @@ pub fn run(args: Vec<String>) -> i32 {
             }
         },
         Some("uninstall") => report(crate::install::uninstall(&home)),
+        Some("update") => crate::update::run(rest, &home),
         Some("stop") => match crate::install::stop(&home, crate::install::STOP_WAIT) {
             Ok(true) => {
                 println!("Stopped the background agent");
@@ -79,6 +82,11 @@ pub fn run(args: Vec<String>) -> i32 {
         })),
         Some("version") | Some("--version") | Some("-V") => {
             println!("headroom {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        // The protocol this agent talks to the server with (headroom update of an earlier version asks the new one)
+        Some("--protocol") => {
+            println!("{}", crate::push::AGENT_PROTOCOL);
             0
         }
         Some("help") | Some("--help") | Some("-h") | None => {

@@ -15,3 +15,4 @@ pub mod store;
 #[cfg(test)]
 pub(crate) mod test_util;
 pub mod time;
+pub mod update;

@@ -363,6 +363,7 @@ On macOS, the path is `/Users/<you>/.headroom/bin/headroom`. These examples assu
 | `headroom collect --reset-fetch-state` | Starts the fetch state (`schedule-plan.json`) anew when it can't be read on a PC without `[push]` (with the agent stopped) |
 | `headroom start` / `headroom stop` | Starts the agent (reported once it is up), or stops it at the next safe point. A stop that can't wait for a long fetch stays: the agent stops once that fetch ends, and an agent started later isn't stopped by it |
 | `headroom install` / `headroom uninstall` | Registers and starts the agent, or stops and unregisters it |
+| `headroom update [--check]` | Installs the newest release when asked (see section 4); `--check` only says whether one is out |
 | `headroom credentials set` / `headroom credentials clear` | Stores or deletes the Worker token |
 | `headroom statusline [--then "<cmd>"]` | Command for the Claude Code statusLine |
 | `headroom version` | Prints the version |
@@ -379,6 +380,7 @@ On macOS, the path is `/Users/<you>/.headroom/bin/headroom`. These examples assu
 | `logs/agent.log` | Agent log, rotated at 1 MB × 3 (no tokens, IDs or emails) |
 | `schedule-seed.txt` | A random value made once on this PC that spreads its fetch times (never sent) |
 | `bin/` | The installed binaries |
+| `previous/` | The binaries `headroom update` replaced (run its `headroom install` to go back) |
 
 ### 2.8 Gemini (Antigravity CLI)
 
@@ -459,10 +461,10 @@ If the widget can't schedule notifications on your iPhone, use a Shortcuts autom
 
 ## 4. Updating and removing
 
-- **Agent:**
-  1. Keep a copy of the old package.
-  2. Run `install` from the new package; it stops the running agent, replaces the binaries and starts the agent again.
-  3. If `install` fails, run `install` from the old package to restore it. Before going back to an earlier version with Gemini turned on: unless `headroom collect --provider gemini --same-account` (or `--accept-account`) succeeded on the newer version since its last change of limits, set `[gemini] enabled = false` first (a doubt the newer version keeps after the clock changes isn't shown by `headroom status`, and an earlier version doesn't read it).
+- **Agent:** where `headroom help` lists `update`, run the installed `headroom update` (with the same `HEADROOM_HOME`). It asks GitHub for the newest release (nothing about you, your server or your token is sent), downloads this platform's package and uses it only when the release's signature over its `.sha256` record checks out with the key built into the agent, unpacks it with the system's `tar` in a new folder of yours only in the system's temporary folder, keeps the binaries in use in `previous/`, and runs the new package's `install`. If that fails, it tries to put the agent back (starting it again, or installing the version kept in `previous/`), but that can't be fully checked (on Windows the two executables could even be of different versions): after a failed `update`, run `install` from the copy of the old package you kept (step 1 below). After an `update` that succeeded, `previous/headroom install` goes back to the version before. The system's temporary folder (`TEMP`, `TMPDIR`) must be your own, as it is by default: one other users can change isn't supported. `headroom update --check` only says whether a newer release is out. A version that talks to the server with another protocol isn't installed this way (a planned stop always brings one): `update` says so, and you update by hand as below, the server first. Update the server first in any case. By hand, or for versions without `update`:
+  1. Keep a copy of the old package (also when you use `headroom update`).
+  2. Run `install` from the new package; it stops the running agent, replaces the binaries and starts the agent again. Don't run `headroom stop` while `install` or `update` runs (if you did, run it again once they end).
+  3. If `install` fails, run `install` from the old package to restore it (also after a failed `headroom update`). Before going back to an earlier version with Gemini turned on: unless `headroom collect --provider gemini --same-account` (or `--accept-account`) succeeded on the newer version since its last change of limits, set `[gemini] enabled = false` first (a doubt the newer version keeps after the clock changes isn't shown by `headroom status`, and an earlier version doesn't read it).
 - **Agent removal:** `headroom uninstall` stops the agent and removes the login entry. Then delete `~/.headroom` if you no longer need it, and run `headroom credentials clear` first if you want the token removed from the credential store.
 - **Server:** pull the new source, then run `node packages/worker/scripts/server.ts upgrade` from the repository's root. It applies the new migrations and deploys the Worker in the order below, then checks the server. By hand:
   1. Apply new migrations with `npx wrangler d1 migrations apply headroom --remote -c wrangler.prod.toml`.
