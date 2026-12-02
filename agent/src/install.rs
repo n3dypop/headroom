@@ -150,22 +150,49 @@ fn stop_with(home: &Path, wait: Duration, withdraw: bool) -> Result<bool, String
     std::fs::write(home.join(STOP_FILE), &session)
         .map_err(|_| "Cannot write the stop request".to_string())?;
     let result = wait_for_release(&lock, home, wait);
-    let ours = std::fs::read_to_string(home.join(STOP_FILE)).is_ok_and(|s| s == session);
-    if (result.is_ok() || withdraw) && ours {
+    if result.is_err() && withdraw {
+        // Withdrawn by taking the request away, as the agent takes it: only one of the two gets it
+        match claim_stop_request(home, "withdrawn") {
+            Some(named) if named == session => {
+                return Err(
+                    "The agent is in a fetch, so it was left running and nothing changed; run this again when the fetch ends".into(),
+                );
+            }
+            Some(other) => {
+                // Not this request (another command's): left as it was
+                let _ = std::fs::write(home.join(STOP_FILE), other);
+            }
+            None => {}
+        }
+        // The agent took it: it is ending (a request is taken only between fetches), so that is waited for
+        return wait_for_release(&lock, home, TAKEN_STOP_WAIT).map_err(|_| {
+            "The agent took the stop request but didn't end in time: check headroom status, and run headroom start if it isn't running"
+                .to_string()
+        });
+    }
+    if result.is_ok() && std::fs::read_to_string(home.join(STOP_FILE)).is_ok_and(|s| s == session) {
         let _ = std::fs::remove_file(home.join(STOP_FILE));
     }
-    if withdraw && result.is_err() && !ours {
-        // Taken by the agent before it was withdrawn: it is ending (a request is taken only between fetches), so that is waited for
-        if wait_for_release(&lock, home, TAKEN_STOP_WAIT).is_ok() {
-            return Ok(true);
-        }
-    }
-    if withdraw && result.is_err() {
-        return Err(
-            "The agent is in a fetch, so it was left running and nothing changed; run this again when the fetch ends".into(),
-        );
-    }
     result
+}
+
+/// Takes the stop request away (renamed to a name of this taker's own, then read and removed): the agent taking it and a command
+/// withdrawing it can't both have it. Its contents, or None if there is none. A rename refused for a moment (Windows, while
+/// another process reads the file) is tried again
+fn claim_stop_request(home: &Path, taker: &str) -> Option<String> {
+    let path = home.join(STOP_FILE);
+    let claimed = home.join(format!("{STOP_FILE}.{taker}.{}", std::process::id()));
+    let mut tries = 0;
+    while let Err(e) = std::fs::rename(&path, &claimed) {
+        tries += 1;
+        if e.kind() == std::io::ErrorKind::NotFound || !path.exists() || tries >= 20 {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let named = std::fs::read_to_string(&claimed).unwrap_or_default();
+    let _ = std::fs::remove_file(&claimed);
+    Some(named)
 }
 
 fn wait_for_release(lock: &File, home: &Path, wait: Duration) -> Result<bool, String> {
@@ -182,14 +209,7 @@ fn wait_for_release(lock: &File, home: &Path, wait: Duration) -> Result<bool, St
 /// Whether a stop request for this session (or of an earlier version, naming none) waits: taken (removed) if so. One naming another
 /// session is dropped
 pub fn take_stop_request(home: &Path, session: &str) -> bool {
-    let path = home.join(STOP_FILE);
-    match std::fs::read_to_string(&path) {
-        Ok(named) => {
-            let _ = std::fs::remove_file(&path);
-            named.is_empty() || named == session
-        }
-        Err(_) => false,
-    }
+    claim_stop_request(home, "taken").is_some_and(|named| named.is_empty() || named == session)
 }
 
 /// Whether a stop request for this session (or naming none) waits, left in place (the loop takes it at its top)
@@ -917,6 +937,29 @@ mod tests {
         assert!(!h.exists(), "nothing is created before install");
         let relative = start(Path::new("relative-home")).unwrap_err();
         assert!(relative.contains("must be an absolute path"), "{relative}");
+    }
+
+    #[test]
+    fn a_stop_request_is_had_by_one_taker_only() {
+        let h = home("stop-claim");
+        std::fs::write(h.join(STOP_FILE), "s1").unwrap();
+        assert_eq!(claim_stop_request(&h, "withdrawn").as_deref(), Some("s1"));
+        // The agent comes second: nothing is left to take
+        assert!(!take_stop_request(&h, "s1"));
+        assert!(claim_stop_request(&h, "withdrawn").is_none());
+        std::fs::write(h.join(STOP_FILE), "s1").unwrap();
+        assert!(take_stop_request(&h, "s1"));
+        assert!(
+            claim_stop_request(&h, "withdrawn").is_none(),
+            "taken by the agent"
+        );
+        // Nothing claimed is left behind
+        assert!(
+            std::fs::read_dir(&h)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(STOP_FILE))
+        );
     }
 
     #[test]
