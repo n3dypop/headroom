@@ -103,11 +103,15 @@ private func keptToOneself(_ dir: URL) -> Bool {
         _ = acl_set_file(path, ACL_TYPE_EXTENDED, none)
         acl_free(UnsafeMutableRawPointer(none))
     }
-    // No list at all (none set, or the volume has none), or one without entries
+    // A list without entries, or none at all as the call says (none set, or the volume has none); a failure to read it isn't
+    // known to be safe
+    errno = 0
     if let acl = acl_get_file(path, ACL_TYPE_EXTENDED) {
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
         var entry: acl_entry_t?
         if acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == 0 { return false }
+    } else if ![ENOENT, ENOTSUP, EOPNOTSUPP].contains(errno) {
+        return false
     }
     var st = stat()
     guard lstat(path, &st) == 0, st.st_uid == getuid(), st.st_mode & 0o170000 == 0o040000, st.st_mode & 0o7777 == 0o700
@@ -232,11 +236,12 @@ enum SelfUpdate {
         return posix_spawn(&pid, path, &files, &attr, argv, environ) == 0
     }
 
-    /** Started again by an update: waits (at most 15 s) for the copy before to end, so this one can take the one-per-sign-in lock */
+    /** Started again by an update: waits for the copy before to end, so this one can take the one-per-sign-in lock. Its quitting
+     * may wait on the keychain asking the user, so for up to 10 minutes (a bound for a process number used again) */
     static func waitForTheCopyBefore() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: AFTER_FLAG), i + 1 < args.count, let pid = pid_t(args[i + 1]), pid > 1 else { return }
-        let until = Date().addingTimeInterval(15)
+        let until = Date().addingTimeInterval(600)
         while kill(pid, 0) == 0 && Date() < until {
             usleep(100_000)
         }
