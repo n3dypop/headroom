@@ -250,12 +250,13 @@ final class NotifyTests: XCTestCase {
         XCTAssertEqual(slept.fireDue(now: t + 12 * 60_000), [])
         XCTAssertEqual(slept.nextFireAt, nil)
         // Held: a later plan from the same view doesn't take it for a new one; a new view still planning it shows it
-        again.fireAt = t + 20 * 60_000
-        slept.plan([again], now: t + 20 * 60_000, gen: generationMark(4), fresh: false)
+        var later = runout
+        later.fireAt = t + 20 * 60_000
+        slept.plan([later], now: t + 20 * 60_000, gen: generationMark(4), fresh: false)
         XCTAssertEqual(slept.fireDue(now: t + 20 * 60_000), [])
         XCTAssertEqual(slept.reminders.map(\.held), [true])
         XCTAssertEqual(NotifyState(json: slept.json).reminders.map(\.held), [true])
-        slept.plan([again], now: t + 21 * 60_000, gen: generationMark(4), fresh: true)
+        slept.plan([later], now: t + 21 * 60_000, gen: generationMark(4), fresh: true)
         XCTAssertEqual(slept.fireDue(now: t + 21 * 60_000).count, 1)
         var woke = NotifyState(key: "k")
         woke.plan([runout], now: t - 1000, gen: generationMark(4))
