@@ -631,7 +631,7 @@ fn agy_command(bin: &Path) -> Command {
 
 impl GeminiCli for RealCli {
     fn locate(&self) -> Option<PathBuf> {
-        // Absolute, so the version check and /usage (run in another folder) start the same file
+        // Absolute, so the version check and `agy usage` (run in another folder) start the same file
         gemini_bin(&self.cfg)
             .filter(|p| p.is_file())
             .map(|p| std::path::absolute(&p).unwrap_or(p))
@@ -854,16 +854,10 @@ pub fn classify_usage_output(r: Result<RunOutput, RunError>) -> Result<Value, Us
                     }
                     r => r,
                 },
-                // The quota command's own failure (it couldn't get the quota: offline, signed out, denied): no result, an error exit
-                // and its error on the error output. It starts no conversation, so nothing was used
-                _ if stdout.is_empty()
-                    && out.code.is_some_and(|c| c != 0)
-                    && quota_fetch_failed(&out.stderr) =>
-                {
-                    Err(UsageError::Retry(failure_diag(
-                        &out.stderr.to_ascii_lowercase(),
-                        out.code,
-                    )))
+                // The quota command couldn't reach the service (quota_fetch_failed): no result, and it starts no conversation, so
+                // nothing was used
+                _ if stdout.is_empty() && quota_fetch_failed(&out.stderr, out.code) => {
+                    Err(UsageError::Retry(Diag::FetchFailed))
                 }
                 // Ended with an error before printing a result: ordinary only when its error output says plainly that it couldn't
                 // sign in or uses an API key (neither reaches a model)
@@ -1028,12 +1022,17 @@ fn stderr_failure(text: &str, code: Option<i32>) -> Option<Diag> {
         .then_some(Diag::LoginRequired)
 }
 
-/// Whether the error output is `agy usage`'s own report that it couldn't get the quota (as agy 1.5.22 prints it: "Error: retrieving
-/// quota summary: ..."), alone: one line, nothing of a crash. Anything else stays unconfirmed
-fn quota_fetch_failed(stderr: &str) -> bool {
+/// Whether a run is `agy usage`'s own report that it couldn't reach the service for the quota, in the one form seen on a real machine
+/// (agy 1.5.22, offline): exit 1 and one line, "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get
+/// load code assist response: Post ...: ... dial tcp ...", nothing of a crash. Any other failure (signed out among them: its form
+/// isn't confirmed) stays unconfirmed
+fn quota_fetch_failed(stderr: &str, code: Option<i32>) -> bool {
+    const PREFIX: &str = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post ";
     let text = stderr.trim();
     let lower = text.to_ascii_lowercase();
-    text.starts_with("Error: retrieving quota summary: ")
+    code == Some(1)
+        && text.starts_with(PREFIX)
+        && text.contains("dial tcp")
         && !text.contains('\n')
         && !["panic", "goroutine", "fatal error", "success"]
             .iter()
@@ -1809,6 +1808,17 @@ impl GeminiProvider {
             let _ = self.save();
             self.log.log(
                 "gemini: the fetch turn came too long ago; not fetched (asked again next round)",
+            );
+            return;
+        }
+        // The executable checked again right before the launch: one replaced since its version was checked (an agy older than
+        // `agy usage` may take `usage` for a prompt) isn't launched, and its version is asked again next round
+        if self.checked_bin.as_ref() != Some(&bin_id(bin)) {
+            self.state.usage_in_flight_ms = None;
+            self.state.last_attempt_ms = before;
+            let _ = self.save();
+            self.log.log(
+                "gemini: agy changed after its version was checked; not fetched (checked again next round)",
             );
             return;
         }
@@ -3140,27 +3150,21 @@ mod tests {
             classify_usage_output(out("", offline, Some(1))),
             Err(UsageError::Retry(Diag::FetchFailed))
         ));
-        let signed_out = "Error: retrieving quota summary: not signed in\n";
-        assert!(matches!(
-            classify_usage_output(out("", signed_out, Some(1))),
-            Err(UsageError::Retry(Diag::LoginRequired))
-        ));
-        // Printed something, exited 0, came with more lines, or crashed: not the command's own failure
+        // Any other form isn't confirmed: signed out, another exit, more lines, a crash, something printed, no transport failure
+        let crashed = format!("{offline}panic: y\n");
+        let eof = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"x\": EOF\n";
         for (stdout, stderr, code) in [
+            (
+                "",
+                "Error: retrieving quota summary: not signed in\n",
+                Some(1),
+            ),
             ("x", offline, Some(1)),
             ("", offline, Some(0)),
-            (
-                "",
-                "Error: retrieving quota summary: x\npanic: y\n",
-                Some(1),
-            ),
-            (
-                "",
-                "Error: retrieving quota summary: goroutine 1\n",
-                Some(1),
-            ),
+            ("", offline, Some(2)),
+            ("", crashed.as_str(), Some(1)),
+            ("", eof, Some(1)),
             ("", "Error: something else\n", Some(1)),
-            ("", "error: retrieving quota summary: x\n", Some(1)),
         ] {
             assert!(
                 matches!(
@@ -3967,6 +3971,52 @@ mod tests {
         p.collect(NOW + 10 * MINUTE_MS, false);
         assert_eq!(fake.0.lock().unwrap().versions, 2);
         assert_eq!(fake.usages(), 1);
+    }
+
+    /// The executable the next clock reading replaces (the reading right before the launch), and the readings so far
+    static SWAP_AT_LAUNCH: std::sync::Mutex<(Option<PathBuf>, u32)> =
+        std::sync::Mutex::new((None, 0));
+
+    fn swapping_clock() -> i64 {
+        let mut s = SWAP_AT_LAUNCH.lock().unwrap();
+        s.1 += 1;
+        // The collect's own reading first, then the one right before the launch
+        if s.1 == 2
+            && let Some(bin) = s.0.take()
+        {
+            std::fs::write(bin, b"an older one").unwrap();
+        }
+        NOW
+    }
+
+    #[test]
+    fn an_executable_replaced_after_its_version_check_isnt_launched() {
+        let h = home("swap-at-launch");
+        let fake = Fake::default();
+        let bin = h.join("agy-file");
+        std::fs::write(&bin, b"one").unwrap();
+        {
+            let mut c = fake.0.lock().unwrap();
+            c.bin = Some(Some(bin.clone()));
+            c.version_of = vec![(bin.clone(), "1.5.22".into())];
+        }
+        identify(&h, "a@example.com", NOW);
+        let mut p = provider(&h, &fake);
+        *SWAP_AT_LAUNCH.lock().unwrap() = (Some(bin.clone()), 0);
+        p.clock = Some(swapping_clock);
+        p.collect(NOW, false);
+        assert_eq!(
+            SWAP_AT_LAUNCH.lock().unwrap().1,
+            2,
+            "swapped right before the launch"
+        );
+        assert_eq!(fake.0.lock().unwrap().versions, 1);
+        assert_eq!(fake.usages(), 0, "not launched");
+        assert_eq!(p.state.usage_in_flight_ms, None);
+        // next round: its version asked again
+        p.clock = None;
+        p.collect(NOW + 10 * MINUTE_MS, false);
+        assert_eq!(fake.0.lock().unwrap().versions, 2);
     }
 
     #[test]

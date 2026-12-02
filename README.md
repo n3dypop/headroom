@@ -12,7 +12,7 @@ Headroom reads the 5-hour and weekly usage limits of **Claude Code**, **Codex** 
 
 ## Design principles
 
-- **It does not spend your quota.** Values come from the tools themselves, never from extra model requests: Claude Code's `claude -p "/usage"` and statusLine, Codex's `codex app-server` (`account/rateLimits/read`), and the Antigravity CLI's `agy -p "/usage"` and statusLine. After each `/usage` run, the agent checks the result for proof that no model request was made, and stops fetching that provider until you check if it can't confirm this.
+- **It does not spend your quota.** Values come from the tools themselves, never from extra model requests: Claude Code's `claude -p "/usage"` and statusLine, Codex's `codex app-server` (`account/rateLimits/read`), and the Antigravity CLI's `agy usage` and statusLine. After each `/usage` or `agy usage` run, the agent checks the result for proof that no model request was made, and stops fetching that provider until you check if it can't confirm this.
 - **It never reads your Claude, Codex or Gemini credentials.** Each CLI handles its own sign-in; Headroom only runs the CLI and reads what it prints.
 - **No account data leaves your PCs.** The server stores usage values, limit names, reset times, plan names, fixed status codes and the PC names you choose. It stores no tokens, emails, names, organization or account IDs, raw CLI output or file paths.
 - **It runs on Cloudflare's free plan.** Readers touch only a few precomputed rows, and all other work runs within a daily budget that the Worker counts before it touches D1.
