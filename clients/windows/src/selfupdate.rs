@@ -21,7 +21,12 @@ const MAX_EXE_BYTES: u64 = 64 * 1024 * 1024;
 /** A signature is about 72 bytes */
 const MAX_SIG_BYTES: u64 = 1024;
 /** The release signing key's public half (P-256: X, then Y), as in release-signing.pub.pem at the repository's root */
-const PUBLIC_KEY: [u8; 64] = [0; 64];
+const PUBLIC_KEY: [u8; 64] = [
+    0x58, 0x46, 0x7c, 0xca, 0xb7, 0x51, 0xf7, 0x11, 0x3c, 0xfb, 0xaf, 0xfb, 0xe8, 0x2f, 0x8e, 0x4d,
+    0x53, 0x66, 0x72, 0x71, 0xc3, 0x3d, 0xdb, 0x21, 0x98, 0xb7, 0x15, 0x68, 0x95, 0x7b, 0xdb, 0xc3,
+    0x26, 0xd7, 0x49, 0x9f, 0x14, 0x06, 0x2b, 0xd6, 0x5b, 0x55, 0x27, 0x57, 0xd5, 0x95, 0xb3, 0xaf,
+    0x83, 0xb3, 0xcc, 0xca, 0x5b, 0x5b, 0x58, 0x3b, 0xa4, 0x97, 0x14, 0xa9, 0xec, 0x07, 0x20, 0x85,
+];
 /** The app's exit code asking the watcher (started at sign-in) to start it again at once, from the program now in its place */
 pub const RESTART_CODE: i32 = 75;
 /** Set for the copy started from the new program by one started by hand: the process id of the copy to wait for */
@@ -407,6 +412,36 @@ mod tests {
             .unwrap();
         let sig = hex("3046022100ac5110323c68f6298178385fa071a60887be07a85a38cf392a94c7be87ebbe23022100cd1c94028d9e615de6dd4ed5549a2554ac8309108b2e723d5618b8797aef1010");
         (key, sig, asset_name("v9.9.9").unwrap())
+    }
+
+    /** The key built in is the one in release-signing.pub.pem, which the Release workflow checks every signature with */
+    #[test]
+    fn the_key_built_in_is_the_releases() {
+        let pem = include_str!("../../../release-signing.pub.pem");
+        let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+        let value = |c: u8| match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => panic!("not base64"),
+        };
+        let mut der = Vec::new();
+        let (mut acc, mut bits) = (0u32, 0);
+        for c in b64.bytes().filter(|&c| c != b'=') {
+            acc = (acc << 6) | value(c) as u32;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                der.push((acc >> bits) as u8);
+            }
+        }
+        // SubjectPublicKeyInfo of an uncompressed P-256 key: the algorithm (EC, prime256v1), then 04, X and Y
+        let head = hex("3059301306072a8648ce3d020106082a8648ce3d03010703420004");
+        assert_eq!(der.len(), head.len() + 64);
+        assert_eq!(&der[..head.len()], &head[..]);
+        assert_eq!(&der[head.len()..], &PUBLIC_KEY[..]);
     }
 
     #[test]
