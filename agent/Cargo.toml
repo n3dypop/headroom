@@ -35,6 +35,9 @@ jiff = "0.2"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 # Keep the destination credentials in the OS credential store (Windows Credential Manager / Mac Keychain)
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
+# headroom update: the release's signature (ECDSA P-256) and the package's SHA-256, checked in Rust on both platforms
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+sha2 = "0.10"
 
 [profile.release]
 opt-level = 3

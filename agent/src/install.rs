@@ -338,6 +338,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 pub fn install(home: &Path, cfg: &Config) -> Result<Vec<String>, String> {
     crate::config::check_home(home)?;
     stop(home, STOP_WAIT)?;
+    // Copies an earlier update renamed aside (Windows), now that nothing holds them
+    crate::update::remove_aside(&bin_dir(home));
     copy_binaries(home)?;
     register(home, cfg)?;
     let started = start(home)?;
