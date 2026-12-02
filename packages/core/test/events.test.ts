@@ -420,3 +420,39 @@ test("an event judged without stamps carries none, even if the state kept one", 
   const [event] = judge([session(96)], first.state).events;
   assert.equal(event!.body.boundary, null);
 });
+
+test("a reset time earlier than the previous cycle (an old value arriving late) keeps the cycle and judges nothing", () => {
+  const first = judge([session(85)], emptyEventState());
+  assert.equal(first.state.cycles["claude.five_hour"]?.cycle, at(180));
+
+  // The reset time is 80 minutes earlier than the stored cycle: neither the same cycle nor a new one
+  const late = judge([makeWindow("five_hour", 96, at(100), { fetched_at: at(5) })], first.state, { now: 6 });
+  assert.deepEqual(late.events, []);
+  assert.equal(late.state.cycles["claude.five_hour"]?.cycle, at(180));
+  assert.equal(late.state.cycles["claude.five_hour"]?.alerted, true);
+
+  // The nearest input that skips this path: a later reset time starts a new cycle and is judged
+  const next = judge([makeWindow("five_hour", 96, at(300), { fetched_at: at(5) })], first.state, { now: 6 });
+  assert.equal(next.state.cycles["claude.five_hour"]?.cycle, at(300));
+  assert.ok(visible(next.events).includes(`threshold:claude:five_hour:${at(300)}:95`));
+});
+
+test("sudden consumption: created once per cycle for a trusted fast rate, not for a steady pace", () => {
+  const obs = (offset: number, percent: number): UsageObservation => ({
+    provider: "claude", window_id: "five_hour", collector: "win", resets_at: at(180),
+    used_percent: percent, observed_at: at(offset),
+  });
+  const burst = [obs(-60, 10), obs(-45, 11), obs(-30, 12), obs(-15, 13), obs(-10, 18), obs(-5, 25), obs(0, 32)];
+  const result = judge([session(32, 180, 0)], emptyEventState(), { observations: burst });
+  const sudden = result.events.filter((e) => e.body.kind === "anomalous");
+  assert.deepEqual(sudden.map((e) => e.key), [`anomalous:claude:five_hour:${at(180)}`]);
+  assert.equal(sudden[0]!.visible, true);
+
+  // The same fetch judged again creates nothing
+  assert.equal(judge([session(32, 180, 0)], result.state, { observations: burst }).events.length, 0);
+
+  // A steady pace over the same hour is not sudden
+  const steady = [obs(-60, 10), obs(-45, 15), obs(-30, 20), obs(-15, 26), obs(-10, 28), obs(-5, 30), obs(0, 32)];
+  const calm = judge([session(32, 180, 0)], emptyEventState(), { observations: steady });
+  assert.deepEqual(calm.events.filter((e) => e.body.kind === "anomalous"), []);
+});
