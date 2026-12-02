@@ -150,11 +150,11 @@ fn stop_with(home: &Path, wait: Duration, withdraw: bool) -> Result<bool, String
     std::fs::write(home.join(STOP_FILE), &session)
         .map_err(|_| "Cannot write the stop request".to_string())?;
     let result = wait_for_release(&lock, home, wait);
-    let ours = || std::fs::read_to_string(home.join(STOP_FILE)).is_ok_and(|s| s == session);
-    if (result.is_ok() || withdraw) && ours() {
+    let ours = std::fs::read_to_string(home.join(STOP_FILE)).is_ok_and(|s| s == session);
+    if (result.is_ok() || withdraw) && ours {
         let _ = std::fs::remove_file(home.join(STOP_FILE));
     }
-    if withdraw && result.is_err() && !ours() {
+    if withdraw && result.is_err() && !ours {
         // Taken by the agent before it was withdrawn: it is ending (a request is taken only between fetches), so that is waited for
         if wait_for_release(&lock, home, TAKEN_STOP_WAIT).is_ok() {
             return Ok(true);

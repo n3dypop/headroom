@@ -447,11 +447,14 @@ fn private_and_empty(path: &Path) -> bool {
     // SAFETY: getuid has no arguments and can't fail
     let me = unsafe { getuid() };
     // The folder above must not let others rename this one away: it is this user's and others can't write in it, or it is sticky
-    // (like /tmp: only an entry's owner may rename it)
+    // (like /tmp: only an entry's owner, or the folder's, may rename it) and this user's or the system's
     let parent_safe = path
         .parent()
         .and_then(|p| std::fs::metadata(p).ok())
-        .is_some_and(|p| (p.uid() == me && p.mode() & 0o022 == 0) || p.mode() & 0o1000 != 0);
+        .is_some_and(|p| {
+            (p.uid() == me && p.mode() & 0o022 == 0)
+                || (p.mode() & 0o1000 != 0 && (p.uid() == me || p.uid() == 0))
+        });
     no_acl
         && parent_safe
         && meta.is_dir()
