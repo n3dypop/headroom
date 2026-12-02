@@ -738,6 +738,14 @@ fn put_back(home: &Path, previous: &Path, aside: Option<&Path>) -> Result<String
         crate::install::start(home)?;
         return Ok("Nothing was replaced, and the agent runs as before".into());
     }
+    // Something was replaced, so the newer agent may have run. With Gemini not turned off, an earlier version may not read what it
+    // left (docs/install.md, section 4, step 3): the version before isn't installed and started on its own
+    if gemini_may_be_on(home) {
+        return Err(
+            "Gemini isn't turned off in config.toml, so the version before wasn't put back on its own: follow docs/install.md, section 4, step 3 (check the Gemini account or set [gemini] enabled = false, then run install from the old package)"
+                .into(),
+        );
+    }
     if !run_install(&previous.join(exe("headroom")), home) {
         if let Some(aside) = aside
             && !installed.exists()
@@ -756,6 +764,11 @@ fn put_back(home: &Path, previous: &Path, aside: Option<&Path>) -> Result<String
         ));
     }
     Ok("The version before was installed again".into())
+}
+
+/// Whether Gemini may be on: anything but `enabled = false` in a config.toml that reads (left out, it may be on by default)
+fn gemini_may_be_on(home: &Path) -> bool {
+    crate::config::load(home).map_or(true, |c| c.gemini.enabled != Some(false))
 }
 
 /// Unpacks the checked package in `staging` with the system's tar; its `headroom` must say it is version `v`. Returns its path
@@ -995,6 +1008,26 @@ mod tests {
         let answer: Value =
             serde_json::from_slice(&get(LATEST, MAX_ANSWER_BYTES).unwrap()).unwrap();
         assert!(newer_release(&answer, (0, 3, 1)).is_some());
+    }
+
+    #[test]
+    fn going_back_on_its_own_only_with_gemini_turned_off() {
+        let home = std::env::temp_dir().join(format!("headroom-gemini-off-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        assert!(
+            gemini_may_be_on(&home),
+            "no config.toml: may be on by default"
+        );
+        for (text, on) in [
+            ("[gemini]\nenabled = false\n", false),
+            ("[gemini]\nenabled = true\n", true),
+            ("[gemini]\n", true),
+            ("not toml [", true),
+        ] {
+            std::fs::write(home.join("config.toml"), text).unwrap();
+            assert_eq!(gemini_may_be_on(&home), on, "{text:?}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
