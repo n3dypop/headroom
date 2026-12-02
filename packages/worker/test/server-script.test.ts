@@ -8,6 +8,7 @@ import {
   AFTER_DEPLOY_MARK,
   Refusal,
   appliedMigrations,
+  commonTokens,
   databaseId,
   hasSecret,
   newToken,
@@ -184,4 +185,18 @@ test("the configuration names the account under the Worker's name, and carries t
   assert.equal(setupInProgress(withoutSetupMark(marked)), false);
   assert.equal(withoutSetupMark(marked), withId);
   assert.equal(setupInProgress(TEMPLATE), false);
+});
+
+test("a store that wasn't confirmed is finished with the entries both lists hold", () => {
+  const a: TokenEntry = { name: "iphone", sha256: "1".repeat(64), role: "read" };
+  const b: TokenEntry = { name: "pc", sha256: "2".repeat(64), role: "write", collector: "pc" };
+  const c: TokenEntry = { name: "mac", sha256: "3".repeat(64), role: "write", collector: "mac" };
+  // A revoke: the revoked token doesn't come back
+  assert.deepEqual(commonTokens([a, b, c], [a, c]), [a, c]);
+  // An add: the new token (never shown) doesn't stay
+  assert.deepEqual(commonTokens([a], [a, b]), [a]);
+  // The first store of a setup
+  assert.deepEqual(commonTokens([], [a, b]), []);
+  // The same name with another token is not the same entry
+  assert.deepEqual(commonTokens([a], [{ ...a, sha256: "4".repeat(64) }]), []);
 });

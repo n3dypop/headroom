@@ -2,7 +2,7 @@
 // devices' tokens. Run from the repository's root after `npx wrangler login`:
 //
 //   node packages/worker/scripts/server.ts setup --read iphone --write win-desktop,macbook [--account <ID>]
-//   node packages/worker/scripts/server.ts tokens list | add <read|write> <name> | revoke <name> | import <file>
+//   node packages/worker/scripts/server.ts tokens list | add <read|write> <name> | revoke <name> | import <file> | sync
 //   node packages/worker/scripts/server.ts upgrade
 //   node packages/worker/scripts/server.ts check
 //
@@ -11,7 +11,7 @@
 // the TOKENS secret). Both are git-ignored; keep them on one computer. A token is printed once, when it is made, and never written
 // anywhere: give it to that device only.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,8 +19,10 @@ import type { TokenEntry } from "../src/auth.ts";
 import {
   NAME,
   NAME_NOTE,
+  PLACEHOLDER_ID,
   Refusal,
   appliedMigrations,
+  commonTokens,
   databaseId,
   hasSecret,
   newToken,
@@ -43,6 +45,10 @@ const WORKER = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TEMPLATE = join(WORKER, "wrangler.toml");
 const PROD = join(WORKER, "wrangler.prod.toml");
 const TOKENS = join(WORKER, "tokens.local.json");
+/** The list to store before anything else: a store that wasn't confirmed left it (see storeTokens) */
+const PENDING = join(WORKER, "tokens.pending.json");
+/** Held while a command changes the server or these files: one at a time on this computer */
+const LOCK = join(WORKER, "server.lock");
 const MIGRATIONS = join(WORKER, "migrations");
 
 /** The Cloudflare account every wrangler command acts on (from wrangler.prod.toml; given to wrangler as CLOUDFLARE_ACCOUNT_ID, so a
@@ -52,6 +58,17 @@ let account: string | undefined;
 /** Runs wrangler through npx in packages/worker (or `cwd`). `capture` returns its output (shown too when `show`); `input` goes to its
  * stdin (wrangler then asks nothing) */
 function wrangler(args: string[], opts: { capture?: boolean; show?: boolean; input?: string; cwd?: string } = {}): string {
+  const r = runWrangler(args, opts);
+  if (opts.capture && opts.show) process.stdout.write(r.stdout);
+  if (r.status !== 0) throw new Refusal(`wrangler ${args[0]} ${args[1] ?? ""} failed (see above)`);
+  return r.stdout;
+}
+
+/** wrangler's exit status and output; stderr is captured only when `captureErrors` */
+function runWrangler(
+  args: string[],
+  opts: { capture?: boolean; captureErrors?: boolean; input?: string; cwd?: string },
+): { status: number | null; stdout: string; stderr: string } {
   const windows = process.platform === "win32";
   // npx is a .cmd file on Windows, run through the shell: arguments with spaces are quoted (none here holds a quote)
   const argv = windows ? args.map((a) => (/[\s&|<>^()]/.test(a) ? `"${a}"` : a)) : args;
@@ -61,12 +78,38 @@ function wrangler(args: string[], opts: { capture?: boolean; show?: boolean; inp
     encoding: "utf8",
     input: opts.input,
     env: account ? { ...process.env, CLOUDFLARE_ACCOUNT_ID: account } : process.env,
-    stdio: [opts.input !== undefined ? "pipe" : "inherit", opts.capture ? "pipe" : "inherit", "inherit"],
+    stdio: [opts.input !== undefined ? "pipe" : "inherit", opts.capture ? "pipe" : "inherit", opts.captureErrors ? "pipe" : "inherit"],
   });
-  if (opts.capture && opts.show) process.stdout.write(r.stdout ?? "");
   if (r.error) throw new Refusal(`Couldn't run npx (Node.js 24 or later is needed): ${r.error.message}`);
-  if (r.status !== 0) throw new Refusal(`wrangler ${args[0]} ${args[1] ?? ""} failed (see above)`);
-  return r.stdout ?? "";
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+/** Whether the account has a Worker named headroom (wrangler answers code 10007 for one it doesn't have) */
+function workerExists(): boolean {
+  const r = runWrangler(["deployments", "list", "--name", NAME, "--json"], { capture: true, captureErrors: true });
+  if (r.status === 0) return true;
+  if (r.stderr.includes("[code: 10007]")) return false;
+  process.stderr.write(r.stderr);
+  throw new Refusal(`Couldn't tell whether the account has a Worker named ${NAME} (see above)`);
+}
+
+/** Runs `fn` holding server.lock. A lock left by a run that was cut short is removed by hand */
+async function locked<T>(fn: () => Promise<T>): Promise<T> {
+  let fd: number;
+  try {
+    fd = openSync(LOCK, "wx");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    throw new Refusal(
+      "Another server.ts command is running on this computer (packages/worker/server.lock). If none is, one was cut short: delete that file and run this again",
+    );
+  }
+  closeSync(fd);
+  try {
+    return await fn();
+  } finally {
+    rmSync(LOCK, { force: true });
+  }
 }
 
 /** wrangler.prod.toml, with the account it names taken for every wrangler command */
@@ -110,17 +153,31 @@ function readTokens(): TokenEntry[] | undefined {
 
 const tokenFile = (list: TokenEntry[]) => JSON.stringify(list, null, 2) + "\n";
 
-/** Keeps the list in tokens.local.json, then stores it as the TOKENS secret; when that fails, the file goes back to `before`. So
- * the file is never behind the secret: a revoke it holds is never undone by a later store */
+/** Stores `list` as the TOKENS secret, then keeps it in tokens.local.json. Until both are done, tokens.pending.json holds the entries
+ * `before` and `list` share, and the next command stores that first (finishPending): whether the secret took `list` or not, a
+ * revoked token never comes back and a new one, never shown, doesn't stay */
 function storeTokens(list: TokenEntry[], before: TokenEntry[] | undefined): void {
-  writeAtomic(TOKENS, tokenFile(list));
+  writeAtomic(PENDING, tokenFile(commonTokens(before ?? [], list)));
   try {
     wrangler(["secret", "put", "TOKENS", ...PROD_ARGS], { input: JSON.stringify(list) });
   } catch (e) {
-    if (before) writeAtomic(TOKENS, tokenFile(before));
-    else rmSync(TOKENS, { force: true });
-    throw e;
+    throw new Refusal(
+      `${(e as Error).message}. The TOKENS secret may or may not have changed: run tokens sync (it stores a list that is right either way), then run this again`,
+    );
   }
+  writeAtomic(TOKENS, tokenFile(list));
+  rmSync(PENDING);
+}
+
+/** Stores the list a store that wasn't confirmed left (tokens.pending.json), and keeps it. Ok(false) if there was none */
+function finishPending(): boolean {
+  if (!existsSync(PENDING)) return false;
+  const list = readTokenList(readFileSync(PENDING, "utf8"), "tokens.pending.json");
+  console.log(`A store of the token list wasn't confirmed: storing the ${list.length} entries that are right either way`);
+  wrangler(["secret", "put", "TOKENS", ...PROD_ARGS], { input: JSON.stringify(list) });
+  writeAtomic(TOKENS, tokenFile(list));
+  rmSync(PENDING);
+  return true;
 }
 
 /** The checks of docs/install.md: no token gets 401, another path 404, and a read token (when one was just made) is let in: the
@@ -174,30 +231,44 @@ async function setup(args: string[]): Promise<void> {
       throw new Refusal("This server is set up already (wrangler.prod.toml): use tokens, upgrade or check");
     }
     prodConfig();
+    if (chosen !== undefined && chosen !== account) {
+      throw new Refusal(`The setup in wrangler.prod.toml is on the account ${account}, not ${chosen}: run setup without --account to go on with it`);
+    }
     console.log(`Going on with the setup in wrangler.prod.toml (account ${account})`);
   } else {
     const picked = pickAccount(wrangler(["whoami", "--json"], { capture: true }), chosen);
     account = picked.id;
     console.log(`Cloudflare account: ${picked.name} (${picked.id})`);
+    // Nothing of a server already there is touched: a deploy would move its Worker onto the new database
+    const mine = "If it is your Headroom server, set up wrangler.prod.toml by hand (docs/install.md, section 1) and use tokens, upgrade and check";
+    if (workerExists()) throw new Refusal(`This account already has a Worker named ${NAME}. ${mine}`);
     if (databaseId(wrangler(["d1", "list", "--json"], { capture: true }))) {
-      throw new Refusal(
-        `This account already has a D1 database named ${NAME}. If it is your Headroom server's, set up wrangler.prod.toml by hand (docs/install.md, section 1) and use tokens, upgrade and check; if a setup was cut short before it wrote wrangler.prod.toml, delete that database (npx wrangler d1 delete ${NAME}) and run setup again`,
-      );
+      throw new Refusal(`This account already has a D1 database named ${NAME}. ${mine}`);
     }
-    // From an empty folder, asked nothing: wrangler would otherwise offer to write the ID into the committed wrangler.toml
-    const empty = mkdtempSync(join(tmpdir(), "headroom-setup-"));
-    try {
-      wrangler(["d1", "create", NAME], { cwd: empty, input: "" });
-    } finally {
-      rmSync(empty, { recursive: true, force: true });
-    }
-    const id = databaseId(wrangler(["d1", "list", "--json"], { capture: true }));
-    if (!id) throw new Refusal("The new D1 database isn't listed");
-    config = withSetupMark(withAccount(setTomlValue(readFileSync(TEMPLATE, "utf8"), "database_id", id, true), picked.id));
+    // Written (marked as in progress) before anything is made, so a run cut short goes on from here
+    config = withSetupMark(withAccount(readFileSync(TEMPLATE, "utf8"), picked.id));
     writeAtomic(PROD, config);
     console.log("Wrote packages/worker/wrangler.prod.toml");
   }
+  if (tomlValue(config, "database_id") === PLACEHOLDER_ID) {
+    // The database: the one a run cut short made (none was there when the setup began), or a new one
+    let id = databaseId(wrangler(["d1", "list", "--json"], { capture: true }));
+    if (!id) {
+      // From an empty folder, asked nothing: wrangler would otherwise offer to write the ID into the committed wrangler.toml
+      const empty = mkdtempSync(join(tmpdir(), "headroom-setup-"));
+      try {
+        wrangler(["d1", "create", NAME], { cwd: empty, input: "" });
+      } finally {
+        rmSync(empty, { recursive: true, force: true });
+      }
+      id = databaseId(wrangler(["d1", "list", "--json"], { capture: true }));
+      if (!id) throw new Refusal("The new D1 database isn't listed");
+    }
+    config = setTomlValue(config, "database_id", id, true);
+    writeAtomic(PROD, config);
+  }
   // The names are checked before anything else is made
+  finishPending();
   const kept = readTokens();
   const fresh = devices.filter((d) => !kept?.some((e) => e.name === d.name));
   await makeTokens(fresh, kept ?? []);
@@ -233,7 +304,11 @@ async function setup(args: string[]): Promise<void> {
 
   // 7. The checks
   console.log(`\nChecking https://${host}:`);
-  await check(host, made.find((m) => m.role === "read")?.token);
+  const readToken = made.find((m) => m.role === "read")?.token;
+  await check(host, readToken);
+  if (!readToken && devices.some((d) => d.role === "read")) {
+    console.log("  (the read token was shown in an earlier run, so it isn't checked here: the widget shows whether it is let in)");
+  }
   console.log(`\nDone. The server is https://${host}. Next: set up the agent on each PC (docs/install.md, section 2).`);
 }
 
@@ -243,18 +318,25 @@ async function tokens(args: string[]): Promise<void> {
     const list = readTokens();
     if (!list) throw new Refusal("No tokens.local.json: import the TOKENS list you stored (tokens import <file>)");
     for (const e of list) console.log(`  ${e.name} (${e.role})`);
+    if (existsSync(PENDING)) console.log("A store of the list wasn't confirmed: run tokens sync");
     return;
   }
   if (what === "import") {
     const [file] = rest;
     if (rest.length !== 1 || !file) throw new Refusal("tokens import <file holding the TOKENS JSON array>");
-    if (existsSync(TOKENS)) throw new Refusal("tokens.local.json is already there");
+    if (existsSync(TOKENS) || existsSync(PENDING)) throw new Refusal("tokens.local.json is already there");
     const list = readTokenList(readFileSync(file, "utf8"), "The file");
     writeAtomic(TOKENS, tokenFile(list));
     console.log(`Kept ${list.length} entries in packages/worker/tokens.local.json (the secret wasn't changed)`);
     return;
   }
   prodConfig();
+  if (what === "sync") {
+    if (rest.length !== 0) throw new Refusal("tokens sync");
+    console.log(finishPending() ? "Done" : "Nothing to finish: the last store was confirmed");
+    return;
+  }
+  finishPending();
   const list = readTokens();
   if (!list) {
     throw new Refusal("No tokens.local.json, so the TOKENS secret's list isn't known here: import it first (tokens import <file>)");
@@ -274,7 +356,7 @@ async function tokens(args: string[]): Promise<void> {
     console.log(`Revoked ${name}'s token (the Worker refuses it within a minute)`);
     return;
   }
-  throw new Refusal("tokens list | add <read|write> <name> | revoke <name> | import <file>");
+  throw new Refusal("tokens list | add <read|write> <name> | revoke <name> | import <file> | sync");
 }
 
 async function upgrade(): Promise<void> {
@@ -304,9 +386,9 @@ async function upgrade(): Promise<void> {
 
 async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2);
-  if (command === "setup") return setup(args);
-  if (command === "tokens") return tokens(args);
-  if (command === "upgrade") return upgrade();
+  if (command === "setup") return locked(() => setup(args));
+  if (command === "tokens") return args[0] === "list" ? tokens(args) : locked(() => tokens(args));
+  if (command === "upgrade") return locked(() => upgrade());
   if (command === "check") {
     if (!existsSync(PROD)) throw new Refusal("packages/worker/wrangler.prod.toml is missing: run setup first");
     const host = tomlValue(readFileSync(PROD, "utf8"), "ALLOWED_HOST");

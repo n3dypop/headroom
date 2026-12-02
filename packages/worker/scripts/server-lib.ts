@@ -26,6 +26,9 @@ export function setTomlValue(text: string, key: string, value: string, dropComme
   return text.replace(line, (_all, head: string, rest: string) => `${head}"${value}"${dropComment ? "" : rest}`);
 }
 
+/** The template's database_id: setup hasn't got its database yet */
+export const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
+
 /** The line wrangler.prod.toml carries while setup hasn't finished (only then may setup go on with it) */
 export const SETUP_MARK = "# headroom: setup in progress (node packages/worker/scripts/server.ts setup goes on from here)";
 
@@ -167,6 +170,12 @@ export function withToken(list: TokenEntry[], entry: TokenEntry): TokenEntry[] {
 export function withoutToken(list: TokenEntry[], name: string): TokenEntry[] {
   if (!list.some((e) => e.name === name)) throw new Refusal(`No token is named ${name}`);
   return list.filter((e) => e.name !== name);
+}
+
+/** The entries both lists hold. While a store of `next` over `before` hasn't been confirmed, the secret holds one or the other: storing
+ * these is right either way (a revoked token never comes back, and a new token, never shown, doesn't stay) */
+export function commonTokens(before: TokenEntry[], next: TokenEntry[]): TokenEntry[] {
+  return before.filter((e) => next.some((n) => n.name === e.name && n.sha256 === e.sha256 && n.role === e.role));
 }
 
 /** A token list (tokens.local.json, or one imported): the same checks as the Worker's, nothing it would drop and nothing else (an

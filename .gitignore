@@ -15,6 +15,9 @@ packages/worker/wrangler.prod.toml
 # The devices' token list (names, roles and token hashes: the TOKENS secret), kept by scripts/server.ts
 packages/worker/tokens.local.json
 packages/worker/tokens.local.json.tmp
+packages/worker/tokens.pending.json
+packages/worker/tokens.pending.json.tmp
+packages/worker/server.lock
 packages/worker/wrangler.prod.toml.tmp
 # Local editor settings
 .claude/
