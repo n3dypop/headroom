@@ -208,7 +208,7 @@ Releases after 0.3.1 also sign each `.sha256` file with the release signing key,
 openssl dgst -sha256 -verify release-signing.pub.pem -signature <file>.sha256.sig <file>.sha256
 ```
 
-In the steps below, set `V` to the version you install (for example `0.3.2`).
+In the steps below, set `V` to the version you install (for example `0.3.3`).
 
 Always download and extract into a new, empty folder. An older package you keep for rollback must not be overwritten, even one with the same version.
 
