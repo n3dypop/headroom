@@ -713,8 +713,9 @@ fn main() -> windows::core::Result<()> {
     let pinned = std::env::var_os("HEADROOM_DESKTOP_OPEN").is_some();
     // A Run value from an earlier version gets the restart after a crash (before Settings can be opened to change it)
     startup::update();
-    // What an update renamed aside
+    // What an update renamed aside a day ago, and what the program on disk is now
     selfupdate::clean_up();
+    selfupdate::remember_own();
     tray::create()?;
     // The update check, when chosen and a day has passed since the last
     update::tick(false);
@@ -743,6 +744,8 @@ fn main() -> windows::core::Result<()> {
         }
     }
     tray::remove();
+    // A switch of programs under way ends first; none starts after
+    let _switches = selfupdate::no_more_switches();
     if RESTART.load(std::sync::atomic::Ordering::SeqCst) {
         std::process::exit(selfupdate::RESTART_CODE);
     }

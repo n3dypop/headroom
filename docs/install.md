@@ -564,7 +564,7 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      carries nothing about you, your server or your token), tells you once when a newer one is out (a click on that notification opens the release's page), and puts **Update to vX.Y.Z** at
      the top of the tray menu. Choosing it installs that version: Headroom downloads the release's program, uses it only if the
      release's signature on it checks out (a file changed on the way, or another version's, is refused), puts it in place of its own
-     program (the one before is renamed aside, and deleted at a later start) and starts again from it. The folder Headroom runs from
+     program (the one before is renamed aside, and deleted when Headroom starts a day or more later) and starts again from it. The folder Headroom runs from
      must be one you can write to (not under Program Files). When it can't install, a notification says why, and a click on it opens
      the release's page. Only the program is replaced, not the README or docs from the package. The first version that can update
      itself (after 0.3.1) is installed by hand. What it knows is kept in `update.json` beside the settings.

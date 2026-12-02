@@ -1,9 +1,10 @@
 //! Installing a newer version when Update to vX.Y.Z is chosen in the tray's menu (never on its own). The release's program is
 //! downloaded from GitHub into memory, and is used only when the release's signature over its checksum record
 //! ("<sha256>  headroom-desktop-<version>-windows-x64.exe") verifies with the public key built in here: a file changed on the way,
-//! or another version's, is refused. Then it takes this program's place: this one is renamed aside (Windows lets a running program
-//! be renamed, not overwritten), the new one is put under its name, and the app starts again from it. What was renamed aside is
-//! deleted at the next start. The download carries nothing about the user, their server or their token, and the addresses are
+//! or another version's, is refused. Then it takes this program's place: it is written beside it in a file only this app can
+//! open, this one is renamed aside (Windows lets a running program be renamed, not overwritten), the new one is renamed to its name
+//! through the handle it was written with, and the app starts again from it. What was renamed aside is deleted a day later. The
+//! app doesn't end in the middle of that switch (a Quit waits for it). The download carries nothing about the user, their server or their token, and the addresses are
 //! built here from the checked version, never taken from an answer.
 
 use std::path::{Path, PathBuf};
@@ -25,6 +26,10 @@ const PUBLIC_KEY: [u8; 64] = [0; 64];
 pub const RESTART_CODE: i32 = 75;
 /** Set for the copy started from the new program by one started by hand: the process id of the copy to wait for */
 pub const AFTER: &str = "HEADROOM_DESKTOP_AFTER";
+/** A copy renamed aside is kept this long (to go back by hand) */
+const KEEP_ASIDE_MS: u64 = 24 * 3_600_000;
+/** Access for the new program's file while it is written and renamed: write, and delete (for the rename) */
+const WRITE_AND_DELETE: u32 = 0x0012_0116 | 0x0001_0000;
 
 /** The release's program for a version tag vX.Y.Z (None for any other tag) */
 pub fn asset_name(tag: &str) -> Option<String> {
@@ -137,6 +142,10 @@ pub enum Failed {
     Download,
     Signature,
     Folder,
+    /** The program on disk isn't the one this app started from (another copy, as in another Windows session, replaced it) */
+    Changed,
+    /** The app is ending */
+    Ending,
 }
 
 impl Failed {
@@ -147,6 +156,8 @@ impl Failed {
                 "The download didn't carry the release's signature, so it wasn't used."
             }
             Failed::Folder => "The folder Headroom runs from can't be written to.",
+            Failed::Changed => "Headroom's program was replaced since it started. Start Headroom again, then update.",
+            Failed::Ending => "Headroom was ending.",
         }
     }
 }
@@ -188,39 +199,103 @@ fn aside(exe: &Path, ms: u64) -> Option<PathBuf> {
     Some(exe.with_file_name(format!("{name}.{ms}.old")))
 }
 
-/** Whether `file` is one of `exe`'s copies renamed aside */
-fn is_aside(exe_name: &str, file: &str) -> bool {
-    file.strip_prefix(exe_name)
-        .and_then(|r| r.strip_prefix('.'))
-        .and_then(|r| r.strip_suffix(".old"))
-        .is_some_and(|ms| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()))
+/** When `file` was renamed aside, if it is one of `exe`'s copies renamed aside */
+fn aside_at(exe_name: &str, file: &str) -> Option<u64> {
+    let ms = file
+        .strip_prefix(exe_name)?
+        .strip_prefix('.')?
+        .strip_suffix(".old")?;
+    (!ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| ms.parse().ok())
+        .flatten()
 }
 
-/** Puts `new` in `exe`'s place: written beside it, `exe` renamed aside, then the new one renamed to its name (put back on a
+/** What the program on disk was when the app started (its size, creation and last write times), to tell if it was replaced */
+static OWN: std::sync::OnceLock<Option<(u64, u64, u64)>> = std::sync::OnceLock::new();
+
+fn identity(exe: &Path) -> Option<(u64, u64, u64)> {
+    use std::os::windows::fs::MetadataExt;
+    let m = std::fs::metadata(exe).ok()?;
+    Some((m.len(), m.creation_time(), m.last_write_time()))
+}
+
+/** At the start: what the program on disk is */
+pub fn remember_own() {
+    let _ = OWN.set(std::env::current_exe().ok().and_then(|p| identity(&p)));
+}
+
+/** The switch of programs, and whether the app is ending (then no switch starts) */
+static SWITCH: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
+
+/** The app is ending: waits for a switch under way, and starts none after. Held until the process ends */
+pub fn no_more_switches() -> std::sync::MutexGuard<'static, bool> {
+    let mut ending = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    *ending = true;
+    ending
+}
+
+/** Renames the open file `f` to `to` (a full path), so the file renamed is the one written */
+fn rename_handle(f: &std::fs::File, to: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
+    };
+    let name: Vec<u16> = to.as_os_str().encode_wide().collect();
+    let at = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let size = at + (name.len() + 1) * 2;
+    // u64s, for the struct's alignment
+    let mut buf = vec![0u64; size.div_ceil(8)];
+    unsafe {
+        let info = buf.as_mut_ptr() as *mut FILE_RENAME_INFO;
+        (*info).FileNameLength = (name.len() * 2) as u32;
+        let dst = (buf.as_mut_ptr() as *mut u8).add(at) as *mut u16;
+        std::ptr::copy_nonoverlapping(name.as_ptr(), dst, name.len());
+        SetFileInformationByHandle(
+            HANDLE(f.as_raw_handle()),
+            FileRenameInfo,
+            buf.as_ptr() as *const _,
+            size as u32,
+        )
+        .is_ok()
+    }
+}
+
+/** Puts `new` in `exe`'s place: written beside it in a new file only this app can open (one already there, maybe put by
+ * someone else, is refused), `exe` renamed aside, then the new one renamed to its name through its handle (put back on a
  * failure) */
 fn replace(exe: &Path, new: &[u8], ms: u64) -> Result<(), Failed> {
     use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
     let name = exe
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or(Failed::Folder)?;
     let staged = exe.with_file_name(format!("{name}.new"));
     let old = aside(exe, ms).ok_or(Failed::Folder)?;
-    let written = (|| {
-        let mut f = std::fs::File::create(&staged)?;
-        f.write_all(new)?;
-        f.sync_all()
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&staged);
+    let Ok(mut f) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .access_mode(WRITE_AND_DELETE)
+        .share_mode(0)
+        .open(&staged)
+    else {
         return Err(Failed::Folder);
-    }
-    if std::fs::rename(exe, &old).is_err() {
-        let _ = std::fs::remove_file(&staged);
-        return Err(Failed::Folder);
-    }
-    if std::fs::rename(&staged, exe).is_err() {
-        let _ = std::fs::rename(&old, exe);
+    };
+    let written = f.write_all(new).and_then(|_| f.sync_all());
+    let switched = written.is_ok() && {
+        if std::fs::rename(exe, &old).is_err() {
+            false
+        } else if rename_handle(&f, exe) {
+            true
+        } else {
+            let _ = std::fs::rename(&old, exe);
+            false
+        }
+    };
+    drop(f);
+    if !switched {
         let _ = std::fs::remove_file(&staged);
         return Err(Failed::Folder);
     }
@@ -238,11 +313,24 @@ pub fn install(tag: &str) -> Result<(), Failed> {
         return Err(Failed::Signature);
     }
     let path = std::env::current_exe().map_err(|_| Failed::Folder)?;
+    let switch = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
+    if *switch {
+        return Err(Failed::Ending);
+    }
+    // Replaced since the start (another copy updated it): not switched back to this version
+    if OWN
+        .get()
+        .copied()
+        .flatten()
+        .is_none_or(|own| identity(&path) != Some(own))
+    {
+        return Err(Failed::Changed);
+    }
     replace(&path, &exe, crate::now_ms() as u64)
 }
 
-/** At the start: this program's copies renamed aside by an update, and one left half written, are deleted (one still running,
- * as the watcher started at sign-in before the update, stays until a later start) */
+/** At the start: this program's copies renamed aside by an update a day ago or more, and one left half written, are deleted (one
+ * still running, as the watcher started at sign-in before the update, stays until a later start) */
 pub fn clean_up() {
     let Ok(exe) = std::env::current_exe() else {
         return;
@@ -255,8 +343,10 @@ pub fn clean_up() {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    let now = crate::now_ms() as u64;
     for e in entries.flatten() {
-        if e.file_name().to_str().is_some_and(|f| is_aside(name, f)) {
+        let at = e.file_name().to_str().and_then(|f| aside_at(name, f));
+        if at.is_some_and(|at| now.saturating_sub(at) >= KEEP_ASIDE_MS || at > now) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -285,12 +375,14 @@ pub fn wait_for_the_copy_before() {
     }
 }
 
-/** Starts the new program (now under this one's name) for a copy started by hand; it waits for this one to end */
+/** Starts the new program (now under this one's name) for a copy started by hand, under a watcher of its own (which starts it
+ * again if it ends abnormally); the app waits for this one to end */
 pub fn start_new() -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
     std::process::Command::new(exe)
+        .arg(crate::keep::FLAG)
         .env(AFTER, std::process::id().to_string())
         .spawn()
         .is_ok()
@@ -418,10 +510,10 @@ mod tests {
             old.file_name().unwrap().to_str(),
             Some("headroom-desktop.exe.123.old")
         );
-        assert!(is_aside(
-            "headroom-desktop.exe",
-            "headroom-desktop.exe.123.old"
-        ));
+        assert_eq!(
+            aside_at("headroom-desktop.exe", "headroom-desktop.exe.123.old"),
+            Some(123)
+        );
         for other in [
             "headroom-desktop.exe",
             "headroom-desktop.exe.new",
@@ -429,7 +521,7 @@ mod tests {
             "headroom-desktop.exe.12a.old",
             "other.exe.123.old",
         ] {
-            assert!(!is_aside("headroom-desktop.exe", other), "{other}");
+            assert_eq!(aside_at("headroom-desktop.exe", other), None, "{other}");
         }
     }
 
@@ -443,6 +535,12 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(std::fs::read(dir.join("app.exe.7.old")).unwrap(), b"old");
         assert!(!dir.join("app.exe.new").exists());
+        // A file already where the new one is written (maybe put by someone else): refused, and left as it was
+        std::fs::write(dir.join("app.exe.new"), b"theirs").unwrap();
+        assert_eq!(replace(&exe, b"newer", 9), Err(Failed::Folder));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("app.exe.new")).unwrap(), b"theirs");
+        std::fs::remove_file(dir.join("app.exe.new")).unwrap();
         // It can't be renamed aside (here: it isn't there): nothing is left behind
         let gone = dir.join("gone.exe");
         assert_eq!(replace(&gone, b"new", 8), Err(Failed::Folder));

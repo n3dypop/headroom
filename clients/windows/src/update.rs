@@ -281,10 +281,11 @@ pub fn installing() -> Option<String> {
 
 /** Update chosen in the tray's menu: installs the version offered, off the window's thread. Once it is in place the app starts
  * again from it; when it couldn't be, a notification says why (a click on it opens the release page) */
-pub fn install_offered() {
-    let Some(tag) = menu_version() else {
+pub fn install_offered(tag: String) {
+    // The version the menu showed, while it is still newer than this app
+    if !on() || parse_tag(&tag).is_none_or(|v| v <= own()) {
         return;
-    };
+    }
     let start = with(|st| {
         if st.installing.is_some() {
             return false;

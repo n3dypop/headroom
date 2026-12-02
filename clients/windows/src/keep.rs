@@ -140,6 +140,8 @@ pub fn run() {
                 return;
             }
             let ended = std::process::Command::new(&exe).env(KEPT, "1").status();
+            // Started from a newer version by a copy started by hand: only the first start waits for that copy
+            std::env::remove_var(crate::selfupdate::AFTER);
             // Not started at all: nothing to keep running
             let Ok(status) = ended else { return };
             match watch.after(status.code(), started.elapsed(), Instant::now()) {

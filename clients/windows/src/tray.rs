@@ -378,7 +378,11 @@ fn show_menu(hwnd: HWND) {
             ID_OPEN => crate::settings::open_overview(),
             ID_SETTINGS => crate::settings::open(),
             ID_QUIT => crate::quit(),
-            ID_UPDATE => crate::update::install_offered(),
+            ID_UPDATE => {
+                if let Some(v) = update {
+                    crate::update::install_offered(v);
+                }
+            }
             _ => {}
         }
     }
