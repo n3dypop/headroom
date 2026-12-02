@@ -101,7 +101,7 @@ async function locked<T>(fn: () => Promise<T>): Promise<T> {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
     throw new Refusal(
-      "Another server.ts command is running on this computer (packages/worker/server.lock). If none is, one was cut short: delete that file and run this again",
+      "Another server.ts command is running on this computer (packages/worker/server.lock). If none is (no node, npx or wrangler it started either), one was cut short: delete that file and run this again",
     );
   }
   closeSync(fd);
@@ -128,19 +128,30 @@ const PROD_ARGS = ["-c", "wrangler.prod.toml"];
 
 /** Written whole or not at all, and on the disk before this returns (the token list must be there before the secret changes) */
 function writeAtomic(path: string, text: string): void {
+  const bytes = Buffer.from(text, "utf8");
   const fd = openSync(path + ".tmp", "w", 0o600);
   try {
-    writeSync(fd, text);
+    // writeSync may write less than asked: the rest goes on until all of it is written (a full disk throws)
+    for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
   renameSync(path + ".tmp", path);
+  if (process.platform === "win32") {
+    // Node can't open a folder on Windows. Flushing the renamed file makes NTFS write its journal, which holds the rename
+    const again = openSync(path, "r+");
+    try {
+      fsyncSync(again);
+    } finally {
+      closeSync(again);
+    }
+  }
   syncFolder(dirname(path));
 }
 
-/** The folder's entries on the disk (a rename or a removal is a change to the folder). Node can't open a folder on Windows, so
- * there only the file's own contents are flushed */
+/** The folder's entries on the disk (a rename or a removal is a change to the folder). Not on Windows, where Node can't open a
+ * folder (writeAtomic flushes the renamed file there) */
 function syncFolder(folder: string): void {
   if (process.platform === "win32") return;
   const fd = openSync(folder, "r");
@@ -328,7 +339,7 @@ async function setup(args: string[]): Promise<void> {
   const readToken = made.find((m) => m.role === "read")?.token;
   await check(host, readToken);
   if (!readToken && devices.some((d) => d.role === "read")) {
-    console.log("  (the read token was shown in an earlier run, so it isn't checked here: the widget shows whether it is let in)");
+    console.log("  (no read token was made in this run, so none is checked here: the widget shows whether yours is let in)");
   }
   console.log(`\nDone. The server is https://${host}. Next: set up the agent on each PC (docs/install.md, section 2).`);
 }
