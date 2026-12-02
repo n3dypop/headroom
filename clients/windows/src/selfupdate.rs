@@ -33,8 +33,9 @@ pub const RESTART_CODE: i32 = 75;
 pub const AFTER: &str = "HEADROOM_DESKTOP_AFTER";
 /** A copy renamed aside is kept this long (to go back by hand) */
 const KEEP_ASIDE_MS: u64 = 24 * 3_600_000;
-/** Access for the new program's file while it is written and renamed: write, and delete (for the rename) */
-const WRITE_AND_DELETE: u32 = 0x0012_0116 | 0x0001_0000;
+/** Access for the new program's file while it is written and renamed: write, its access list (WRITE_DAC), and delete (for the
+ * rename) */
+const WRITE_AND_DELETE: u32 = 0x0012_0116 | 0x0004_0000 | 0x0001_0000;
 
 /** The release's program for a version tag vX.Y.Z (None for any other tag) */
 pub fn asset_name(tag: &str) -> Option<String> {
@@ -239,6 +240,52 @@ pub fn no_more_switches() -> std::sync::MutexGuard<'static, bool> {
     ending
 }
 
+/** Gives the open file `f` the access list of `from` (as its own, not inherited from the folder), so who may change the program
+ * stays as it was */
+fn copy_access(from: &Path, f: &std::fs::File) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        GetNamedSecurityInfoW, SetSecurityInfo, SE_FILE_OBJECT,
+    };
+    use windows::Win32::Security::{
+        ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+    let wide: Vec<u16> = from.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let mut dacl: *mut ACL = std::ptr::null_mut();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        if GetNamedSecurityInfoW(
+            PCWSTR(wide.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(&mut dacl),
+            None,
+            &mut sd,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let ok = SetSecurityInfo(
+            HANDLE(f.as_raw_handle()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(dacl),
+            None,
+        )
+        .is_ok();
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        ok
+    }
+}
+
 /** Renames the open file `f` to `to` (a full path), so the file renamed is the one written */
 fn rename_handle(f: &std::fs::File, to: &Path) -> bool {
     use std::os::windows::ffi::OsStrExt;
@@ -270,7 +317,7 @@ fn rename_handle(f: &std::fs::File, to: &Path) -> bool {
 /** Puts `new` in `exe`'s place: written beside it in a new file only this app can open (one already there, maybe put by
  * someone else, is refused), `exe` renamed aside, then the new one renamed to its name through its handle (put back on a
  * failure) */
-fn replace(exe: &Path, new: &[u8], ms: u64) -> Result<(), Failed> {
+fn replace(exe: &Path, new: &[u8], ms: u64, own: Option<(u64, u64, u64)>) -> Result<(), Failed> {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     let name = exe
@@ -288,8 +335,15 @@ fn replace(exe: &Path, new: &[u8], ms: u64) -> Result<(), Failed> {
     else {
         return Err(Failed::Folder);
     };
+    // Checked once this app holds the new file: a copy in another Windows session that switched first is seen here, and one
+    // switching later waits for the file
+    if own.is_none() || identity(exe) != own {
+        drop(f);
+        let _ = std::fs::remove_file(&staged);
+        return Err(Failed::Changed);
+    }
     let written = f.write_all(new).and_then(|_| f.sync_all());
-    let switched = written.is_ok() && {
+    let switched = written.is_ok() && copy_access(exe, &f) && {
         if std::fs::rename(exe, &old).is_err() {
             false
         } else if rename_handle(&f, exe) {
@@ -323,15 +377,12 @@ pub fn install(tag: &str) -> Result<(), Failed> {
         return Err(Failed::Ending);
     }
     // Replaced since the start (another copy updated it): not switched back to this version
-    if OWN
-        .get()
-        .copied()
-        .flatten()
-        .is_none_or(|own| identity(&path) != Some(own))
-    {
-        return Err(Failed::Changed);
-    }
-    replace(&path, &exe, crate::now_ms() as u64)
+    replace(
+        &path,
+        &exe,
+        crate::now_ms() as u64,
+        OWN.get().copied().flatten(),
+    )
 }
 
 /** At the start: this program's copies renamed aside by an update a day ago or more, and one left half written, are deleted (one
@@ -566,19 +617,33 @@ mod tests {
         let _ = std::fs::create_dir_all(&dir);
         let exe = dir.join("app.exe");
         std::fs::write(&exe, b"old").unwrap();
-        replace(&exe, b"new", 7).unwrap();
+        replace(&exe, b"new", 7, identity(&exe)).unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(std::fs::read(dir.join("app.exe.7.old")).unwrap(), b"old");
         assert!(!dir.join("app.exe.new").exists());
         // A file already where the new one is written (maybe put by someone else): refused, and left as it was
         std::fs::write(dir.join("app.exe.new"), b"theirs").unwrap();
-        assert_eq!(replace(&exe, b"newer", 9), Err(Failed::Folder));
+        assert_eq!(
+            replace(&exe, b"newer", 9, identity(&exe)),
+            Err(Failed::Folder)
+        );
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(std::fs::read(dir.join("app.exe.new")).unwrap(), b"theirs");
         std::fs::remove_file(dir.join("app.exe.new")).unwrap();
+        // Replaced since this app started (another copy switched first): not switched back
+        let started = identity(&exe);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let _ = std::fs::rename(&exe, dir.join("app.exe.10.old"));
+        std::fs::write(&exe, b"theirs, newer").unwrap();
+        assert_eq!(replace(&exe, b"older", 11, started), Err(Failed::Changed));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"theirs, newer");
+        assert!(!dir.join("app.exe.new").exists());
         // It can't be renamed aside (here: it isn't there): nothing is left behind
         let gone = dir.join("gone.exe");
-        assert_eq!(replace(&gone, b"new", 8), Err(Failed::Folder));
+        assert_eq!(
+            replace(&gone, b"new", 8, Some((0, 0, 0))),
+            Err(Failed::Changed)
+        );
         assert!(!dir.join("gone.exe.new").exists());
         assert!(!gone.exists());
         let _ = std::fs::remove_dir_all(&dir);

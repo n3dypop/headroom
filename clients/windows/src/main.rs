@@ -527,7 +527,11 @@ fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<Removed, String> {
     })
 }
 
+/** Quit Headroom was chosen: an update finished meanwhile doesn't start the app again */
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn quit() {
+    QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
     // A watcher (started at sign-in) doesn't start it again, also when this copy was started by hand while it waited
     keep::quit();
     notifier::flush();
@@ -542,6 +546,9 @@ static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::n
  * ends asking the watcher to start it again; started by hand, it starts the new program (which waits for this one to end) and
  * ends. When the new program couldn't be started, this one goes on (the new one starts next time) */
 pub fn restart_after_update() {
+    if QUITTING.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     let watched = std::env::var_os(keep::KEPT).is_some() && keep::watching();
     if !watched && !selfupdate::start_new() {
         return;
