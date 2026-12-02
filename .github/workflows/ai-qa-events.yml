@@ -16,6 +16,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]' &&
       !github.event.pull_request.draft &&
       (github.event.action != 'labeled' || github.event.label.name == 'deep-audit')
     concurrency:
@@ -24,7 +25,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer1-pr-review.yml@a164f38066e73e8fbe365b831dfcbb470b17fa1c # v0.2.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer1-pr-review.yml@bff90c2c95efd88e74ee154ea3baf4c2cc5cbbb4 # v0.2.7
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -47,7 +48,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer4-label-fix.yml@a164f38066e73e8fbe365b831dfcbb470b17fa1c # v0.2.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer4-label-fix.yml@bff90c2c95efd88e74ee154ea3baf4c2cc5cbbb4 # v0.2.7
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -70,7 +71,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer5-prototype.yml@a164f38066e73e8fbe365b831dfcbb470b17fa1c # v0.2.6
+    uses: n3dypop/repo-autopilot/.github/workflows/layer5-prototype.yml@bff90c2c95efd88e74ee154ea3baf4c2cc5cbbb4 # v0.2.7
     with:
       repo_tier: 'A'
       runtime: 'node'
