@@ -8,7 +8,7 @@
 //
 // Your values stay in packages/worker: wrangler.prod.toml (the account, the database ID and your workers.dev host; every wrangler
 // command acts on that account only) and tokens.local.json (each device's name, role and the SHA-256 of its token, the same list as
-// the TOKENS secret). Both are git-ignored; keep them on one computer. A token is printed once, when it is made, and never written
+// the TOKENS secret). Both are git-ignored; keep them in one place (one copy of the repository on one computer). A token is printed once, when it is made, and never written
 // anywhere: give it to that device only.
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
@@ -196,6 +196,13 @@ function storeTokens(list: TokenEntry[], before: TokenEntry[] | undefined): void
     );
   }
   writeAtomic(TOKENS, tokenFile(list));
+  donePending(list);
+}
+
+/** tokens.pending.json is first set to `list` (now stored), then removed: should the removal not reach the disk (Windows), the list
+ * stored again later is this one */
+function donePending(list: TokenEntry[]): void {
+  writeAtomic(PENDING, tokenFile(list));
   rmSync(PENDING);
   syncFolder(WORKER);
 }
@@ -207,8 +214,7 @@ function finishPending(): boolean {
   console.log(`A store of the token list wasn't confirmed: storing the ${list.length} entries that are right either way`);
   wrangler(["secret", "put", "TOKENS", ...PROD_ARGS], { input: JSON.stringify(list) });
   writeAtomic(TOKENS, tokenFile(list));
-  rmSync(PENDING);
-  syncFolder(WORKER);
+  donePending(list);
   return true;
 }
 
