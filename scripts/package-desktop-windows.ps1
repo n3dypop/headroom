@@ -1,5 +1,6 @@
 # Builds the Windows desktop client's release package (the notch and the tray icon, a preview):
-#   dist/headroom-desktop-<version>-windows-x64.zip and dist/headroom-desktop-<version>-windows-x64.zip.sha256
+#   dist/headroom-desktop-<version>-windows-x64.zip and dist/headroom-desktop-<version>-windows-x64.zip.sha256, and the program
+#   alone for the app's own update, dist/headroom-desktop-<version>-windows-x64.exe and its .sha256 (the release signs that record)
 # <version> is the release's (agent/Cargo.toml). Run on Windows with Rust (stable) and the x86_64-pc-windows-msvc target:
 #   pwsh scripts/package-desktop-windows.ps1
 # The provider icons are built in only when packages/scriptable/icons/ has them (never in the published package: the rings show
@@ -46,3 +47,11 @@ $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
 "$hash  $name.zip" | Set-Content -Encoding ascii -NoNewline "$zip.sha256"
 Write-Output "Built $zip"
 Write-Output "SHA-256 $hash"
+
+# The program alone, which the app downloads when Update is chosen; its record has no final newline, as the app builds it
+$single = Join-Path $dist "$name.exe"
+Copy-Item $exe $single
+$exeHash = (Get-FileHash -Algorithm SHA256 $single).Hash.ToLowerInvariant()
+"$exeHash  $name.exe" | Set-Content -Encoding ascii -NoNewline "$single.sha256"
+Write-Output "Built $single"
+Write-Output "SHA-256 $exeHash"

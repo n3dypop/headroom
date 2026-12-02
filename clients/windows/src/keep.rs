@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
-    SYNCHRONIZATION_SYNCHRONIZE,
+    CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, SetEvent, WaitForSingleObject,
+    EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 
 /** The argument the Run key gives */
@@ -40,11 +40,13 @@ struct Watch {
 }
 
 impl Watch {
-    /** After the app ended (`ok`: a normal end) having run for `ran`, at `now` */
-    fn after(&mut self, ok: bool, ran: Duration, now: Instant) -> Next {
-        if ok {
+    /** After the app ended with `code` (None: no code) having run for `ran`, at `now`. 0 is a normal end; the update's code
+     * starts it again at once (from the new program), without counting as a crash in a row but within the limit */
+    fn after(&mut self, code: Option<i32>, ran: Duration, now: Instant) -> Next {
+        if code == Some(0) {
             return Next::Stop;
         }
+        let update = code == Some(crate::selfupdate::RESTART_CODE);
         if ran >= STEADY {
             self.in_a_row = 0;
         }
@@ -52,6 +54,9 @@ impl Watch {
         self.restarts.retain(|&at| now.duration_since(at) < WINDOW);
         if self.restarts.len() >= MAX_RESTARTS {
             return Next::Stop;
+        }
+        if update {
+            return Next::Restart(Duration::ZERO);
         }
         let wait = WAITS[self.in_a_row.min(WAITS.len() - 1)];
         self.in_a_row += 1;
@@ -92,6 +97,23 @@ pub fn quit_asked() -> bool {
     }
 }
 
+/** Whether a watcher is running (for the app it started) */
+pub fn watching() -> bool {
+    unsafe {
+        match OpenMutexW(
+            SYNCHRONIZATION_SYNCHRONIZE,
+            false,
+            w!("Local\\HeadroomDesktopKeep"),
+        ) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 /** Starts the app and keeps it running, as above */
 pub fn run() {
     let Ok(exe) = std::env::current_exe() else {
@@ -118,9 +140,11 @@ pub fn run() {
                 return;
             }
             let ended = std::process::Command::new(&exe).env(KEPT, "1").status();
+            // Started from a newer version by a copy started by hand: only the first start waits for that copy
+            std::env::remove_var(crate::selfupdate::AFTER);
             // Not started at all: nothing to keep running
             let Ok(status) = ended else { return };
-            match watch.after(status.success(), started.elapsed(), Instant::now()) {
+            match watch.after(status.code(), started.elapsed(), Instant::now()) {
                 Next::Stop => return,
                 Next::Restart(wait) => {
                     // A Quit meanwhile (from a copy started by hand) ends the watcher instead
@@ -142,19 +166,38 @@ mod tests {
     fn a_quit_ends_it_and_a_crash_starts_the_app_again_with_growing_waits() {
         let t = Instant::now();
         let mut w = Watch::default();
-        assert_eq!(w.after(true, Duration::ZERO, t), Next::Stop);
+        assert_eq!(w.after(Some(0), Duration::ZERO, t), Next::Stop);
         let s = Duration::from_secs;
-        assert_eq!(w.after(false, s(1), t), Next::Restart(s(5)));
+        assert_eq!(w.after(Some(1), s(1), t), Next::Restart(s(5)));
         w.restarted(t + s(5));
-        assert_eq!(w.after(false, s(1), t + s(10)), Next::Restart(s(15)));
+        assert_eq!(w.after(Some(1), s(1), t + s(10)), Next::Restart(s(15)));
         w.restarted(t + s(25));
-        assert_eq!(w.after(false, s(1), t + s(30)), Next::Restart(s(60)));
+        assert_eq!(w.after(Some(1), s(1), t + s(30)), Next::Restart(s(60)));
         w.restarted(t + s(90));
         // A long run in between: from the first wait again
         assert_eq!(
-            w.after(false, s(20 * 60), t + s(21 * 60)),
+            w.after(Some(1), s(20 * 60), t + s(21 * 60)),
             Next::Restart(s(5))
         );
+    }
+
+    #[test]
+    fn an_update_starts_the_app_again_at_once_within_the_limit() {
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        let mut w = Watch::default();
+        let update = Some(crate::selfupdate::RESTART_CODE);
+        assert_eq!(w.after(update, s(1), t), Next::Restart(Duration::ZERO));
+        w.restarted(t);
+        // Not a crash in a row: a crash after it waits the first wait
+        assert_eq!(w.after(Some(1), s(1), t + s(1)), Next::Restart(s(5)));
+        // A program killed (no code) is a crash
+        assert_eq!(w.after(None, s(1), t + s(2)), Next::Restart(s(15)));
+        // Counted among the restarts
+        for n in 0..4 {
+            w.restarted(t + s(n));
+        }
+        assert_eq!(w.after(update, s(1), t + s(10)), Next::Stop);
     }
 
     #[test]
@@ -164,24 +207,24 @@ mod tests {
         let mut w = Watch::default();
         for n in 0..5 {
             assert!(matches!(
-                w.after(false, s(1), t + s(n * 100)),
+                w.after(Some(1), s(1), t + s(n * 100)),
                 Next::Restart(_)
             ));
             w.restarted(t + s(n * 100 + 50));
         }
         assert_eq!(
-            w.after(false, s(1), t + s(600)),
+            w.after(Some(1), s(1), t + s(600)),
             Next::Stop,
             "a 6th within 30 minutes of the first restart"
         );
         // Once the first restart is 30 minutes back, one more may come
         let mut w = Watch::default();
         for n in 0..5 {
-            w.after(false, s(1), t + s(n * 100));
+            w.after(Some(1), s(1), t + s(n * 100));
             w.restarted(t + s(n * 100 + 50));
         }
         assert!(matches!(
-            w.after(false, s(1), t + s(50 + 30 * 60)),
+            w.after(Some(1), s(1), t + s(50 + 30 * 60)),
             Next::Restart(_)
         ));
     }
