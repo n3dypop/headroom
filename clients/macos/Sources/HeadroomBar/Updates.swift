@@ -1,7 +1,8 @@
 // The update notice, while "Check for new versions" is on: GitHub's latest release is asked once a day at most (on the app's own
 // turns: its start, each turn of the reader, waking; also when the switch is turned on, unless it asked less than an hour before),
 // never with the server's token or anything about the user. A newer version
-// is told once and offered in the menu bar's menu. Only Headroom.app has a version to compare (a bare build never asks).
+// is told once and offered in the menu bar's menu, where choosing it installs it (SelfUpdate.swift). Only Headroom.app has a version
+// to compare (a bare build never asks).
 
 import AppKit
 import Foundation
@@ -78,6 +79,8 @@ final class Updates {
         .appendingPathComponent("Headroom").appendingPathComponent(UPDATE_FILE)
     private var state: UpdateState
     private var busy = false
+    /** The version being installed (Update chosen in the menu) */
+    private(set) var installing: Version?
     private var wasOn: Bool
     /** Told when the version offered may have changed */
     var onChange: (() -> Void)?
@@ -145,6 +148,31 @@ final class Updates {
         guard let file = Self.file else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? Data(next.json.text.utf8).write(to: file, options: .atomic)
+    }
+
+    /** Update chosen in the menu: installs version `v` while it is offered, off the main thread. Once it is in place the app
+     * starts again from it; when it couldn't be, a notification says why */
+    func install(_ v: Version) {
+        guard installing == nil, offered == v else { return }
+        installing = v
+        onChange?()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let result = SelfUpdate.install(v)
+            DispatchQueue.main.async { [self] in
+                installing = nil
+                switch result {
+                case .success(let app):
+                    if SelfUpdate.startAgain(app) {
+                        NSApp.terminate(nil)
+                        return
+                    }
+                    notifier.tellUpdateFailed(v, "It is installed, and starts the next time Headroom starts.")
+                case .failure(let why):
+                    notifier.tellUpdateFailed(v, why.says)
+                }
+                onChange?()
+            }
+        }
     }
 
     /** Opens a version's release page in the default browser */

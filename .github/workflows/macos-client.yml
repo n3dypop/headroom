@@ -10,12 +10,14 @@ on:
       - "clients/windows/tests/parity.json"
       - ".github/workflows/macos-client.yml"
       - "scripts/package-desktop-macos.sh"
+      - "release-signing.pub.pem"
   pull_request:
     paths:
       - "clients/macos/**"
       - "clients/windows/tests/parity.json"
       - ".github/workflows/macos-client.yml"
       - "scripts/package-desktop-macos.sh"
+      - "release-signing.pub.pem"
 
 permissions:
   contents: read

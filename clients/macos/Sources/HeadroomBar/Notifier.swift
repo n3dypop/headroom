@@ -314,9 +314,22 @@ final class Notifier: NSObject {
                 self.onAuthorization?()
                 guard granted else { return done(false) }
                 self.post(id: UPDATE_NOTICE + v.description, title: "Headroom v\(v) is available",
-                          body: "Choose Update to v\(v)… in Headroom's menu bar menu.", provider: "update") { shown in
+                          body: "Choose Update to v\(v) in Headroom's menu bar menu to install it, or click here to open its release page.",
+                          provider: "update") { shown in
                     DispatchQueue.main.async { done(shown) }
                 }
+            }
+        }
+    }
+
+    /** Version `v` couldn't be installed: why (a click opens its release page) */
+    func tellUpdateFailed(_ v: Version, _ why: String) {
+        guard Self.available else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+            DispatchQueue.main.async {
+                guard let self, granted else { return }
+                self.post(id: UPDATE_NOTICE + v.description, title: "Couldn't update to Headroom v\(v)",
+                          body: "\(why) Click here to open its release page.", provider: "update")
             }
         }
     }

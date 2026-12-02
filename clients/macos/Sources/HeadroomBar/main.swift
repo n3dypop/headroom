@@ -38,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var updates: Updates?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Started again by an update: the copy before ends first
+        SelfUpdate.waitForTheCopyBefore()
         // One notch per sign-in, decided before anything reads or writes the settings
         if !takeTheLock() {
             NSApp.terminate(nil)
@@ -59,8 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         app.onViewRead = { notifier.viewRead(generation: $0, settings: $1, token: $2) }
         // The update notice (while its switch is on), offered in the menu
         let updates = Updates(app: app, notifier: notifier)
-        updates.onChange = { [weak updates] in status.setUpdate(updates?.offered) }
-        status.setUpdate(updates.offered)
+        updates.onChange = { [weak updates] in status.setUpdate(updates?.offered, installing: updates?.installing != nil) }
+        status.setUpdate(updates.offered, installing: false)
+        status.install = { [weak updates] in updates?.install($0) }
         self.updates = updates
         // The widget's snapshot (its first one now: the sample, or nothing set)
         feed = WidgetFeed()
@@ -140,6 +143,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /** Quitting waits for the settings queue: a change shown as set is in the file when the app ends (only once the app has its state;
      * a second copy that quits at once never made one). The login item's and the notifications' writes too */
     func applicationWillTerminate(_ notification: Notification) {
+        // A switch of the apps under way ends first; none starts after
+        SelfUpdate.noMoreSwitches()
         if status != nil { app.finishSaving() }
         notifier?.finishSaving()
         feed?.quit()
