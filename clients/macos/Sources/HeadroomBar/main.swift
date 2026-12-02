@@ -9,7 +9,8 @@ private func takeTheLock() -> Bool {
     guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.appendingPathComponent("Headroom")
     else { return true }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-    let fd = open(dir.appendingPathComponent("desktop.lock").path, O_CREAT | O_RDWR, 0o600)
+    // Not handed to a program started from this one (the app started again after an update would hold it then)
+    let fd = open(dir.appendingPathComponent("desktop.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
     if fd < 0 { return true }
     // Kept open on purpose: the lock lasts as long as the process
     return flock(fd, LOCK_EX | LOCK_NB) == 0
@@ -38,6 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var updates: Updates?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Started again by an update: the copy before ends first
+        SelfUpdate.waitForTheCopyBefore()
         // One notch per sign-in, decided before anything reads or writes the settings
         if !takeTheLock() {
             NSApp.terminate(nil)
@@ -59,8 +62,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         app.onViewRead = { notifier.viewRead(generation: $0, settings: $1, token: $2) }
         // The update notice (while its switch is on), offered in the menu
         let updates = Updates(app: app, notifier: notifier)
-        updates.onChange = { [weak updates] in status.setUpdate(updates?.offered) }
-        status.setUpdate(updates.offered)
+        updates.onChange = { [weak updates] in
+            status.setUpdate(updates?.offered, installing: updates?.installing, failed: updates?.failed)
+        }
+        status.setUpdate(updates.offered, installing: nil, failed: nil)
+        status.install = { [weak updates] in updates?.install($0) }
         self.updates = updates
         // The widget's snapshot (its first one now: the sample, or nothing set)
         feed = WidgetFeed()
@@ -140,10 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /** Quitting waits for the settings queue: a change shown as set is in the file when the app ends (only once the app has its state;
      * a second copy that quits at once never made one). The login item's and the notifications' writes too */
     func applicationWillTerminate(_ notification: Notification) {
+        // A switch of the apps under way ends first; none starts after
+        SelfUpdate.noMoreSwitches()
         if status != nil { app.finishSaving() }
         notifier?.finishSaving()
         feed?.quit()
         finishLoginItem()
+        // Ending for an update, started by the login item: launchd starts the new app on this code
+        if SelfUpdate.restartByLaunchd { exit(SelfUpdate.RESTART_CODE) }
     }
 
     /** What the app shows may have changed: the widget's snapshot is written when the widget would draw something else */

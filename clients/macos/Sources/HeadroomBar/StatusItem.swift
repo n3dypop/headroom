@@ -1,6 +1,6 @@
 // The menu bar item: its ring shows what is left (the mean over the providers), its tooltip says it per provider; its menu lists
-// Update to vX.Y.Z… (while a newer version is offered), Open Headroom (its window, at the Overview), each provider, then Refresh
-// now, Settings… (the window, at Connection) and Quit.
+// Update to vX.Y.Z (while a newer version is offered; choosing it installs it), Open Headroom (its window, at the Overview), each
+// provider, then Refresh now, Settings… (the window, at Connection) and Quit.
 
 import AppKit
 import HeadroomKit
@@ -16,6 +16,12 @@ final class StatusItemController: NSObject {
     var openOverview: (() -> Void)?
     /** A newer version, offered at the top of the menu */
     private var update: Version?
+    /** The version being installed (it may no longer be the one offered) */
+    private var installing: Version?
+    /** Why the last try to install the version offered failed (also when notifications are off) */
+    private var failed: String?
+    /** Told when Update is chosen */
+    var install: ((Version) -> Void)?
 
     init(app: AppState) {
         self.app = app
@@ -102,19 +108,32 @@ final class StatusItemController: NSObject {
         rebuild()
     }
 
-    /** Offers a newer version at the top of the menu, or no longer */
-    func setUpdate(_ v: Version?) {
-        if v == update { return }
+    /** Offers a newer version at the top of the menu, or no longer; while one is installed, says which (dimmed); after a failed try,
+     * says why under it */
+    func setUpdate(_ v: Version?, installing: Version?, failed: String?) {
+        if v == update && installing == self.installing && failed == self.failed { return }
         update = v
+        self.installing = installing
+        self.failed = failed
         rebuild()
     }
 
     private func rebuild() {
         let menu = NSMenu()
-        if let v = update {
-            let get = NSMenuItem(title: "Update to v\(v)…", action: #selector(openRelease), keyEquivalent: "")
+        if let v = installing {
+            let busy = NSMenuItem(title: "Updating to v\(v)…", action: nil, keyEquivalent: "")
+            busy.isEnabled = false
+            menu.addItem(busy)
+            menu.addItem(.separator())
+        } else if let v = update {
+            let get = NSMenuItem(title: "Update to v\(v)", action: #selector(installUpdate), keyEquivalent: "")
             get.target = self
             menu.addItem(get)
+            if let failed {
+                let why = NSMenuItem(title: "Couldn't update: \(failed)", action: nil, keyEquivalent: "")
+                why.isEnabled = false
+                menu.addItem(why)
+            }
             menu.addItem(.separator())
         }
         let open = NSMenuItem(title: "Open Headroom", action: #selector(showOverview), keyEquivalent: "")
@@ -148,8 +167,8 @@ final class StatusItemController: NSObject {
         openSettings?()
     }
 
-    @objc private func openRelease() {
-        if let v = update { Updates.open(v) }
+    @objc private func installUpdate() {
+        if let v = update, installing == nil { install?(v) }
     }
 
     @objc private func showOverview() {
