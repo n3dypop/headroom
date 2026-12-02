@@ -1,6 +1,6 @@
 //! The update notice (off unless chosen in Settings > Behavior): once a day it asks GitHub which release is the newest (also when
 //! the switch is turned on, unless it asked less than an hour before), and when it is newer than this one, tells it once (a
-//! notification, shown once Windows took it; never an older version than one told) and offers it at the top of the tray's menu. The request is its own:
+//! notification, recorded once Windows showed it; never an older version than one told) and offers it at the top of the tray's menu. The request is its own:
 //! https only, no redirects, a small body, a generic User-Agent and nothing about the user, their server or their token. The page
 //! opened is built here from the checked version, never taken from the answer. What it knows is kept in update.json beside the
 //! settings (when it last asked, the newest version seen, the version already told), written when it changes.
@@ -239,10 +239,10 @@ pub fn next() -> Option<(String, String)> {
     })
 }
 
-/** The tray showed the notification `next` gave: its version is recorded as told */
+/** Windows showed the notification `next` gave: its version is recorded as told (once) */
 pub fn shown() {
     with(|st| {
-        let Some(version) = st.shown.clone() else {
+        let Some(version) = st.shown.take() else {
             return;
         };
         let next = told(&st.kept, &version);

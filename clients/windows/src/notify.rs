@@ -378,11 +378,15 @@ pub fn select_alerts(
         (!(accepted.is_finite() && event_at(e) < accepted)).then_some(view)
     };
     let provider_for = |e: &Event| -> Option<&Provider> { view_for(e)?.provider(e.provider?) };
-    // A 5-hour limit the view shows held by a used-up weekly one: none of it is left, whatever the event saw before
-    let held_now = |e: &Event| {
+    // A limit the view shows used up (on its own, or a 5-hour one held by a used-up weekly one): none of it is left, whatever the
+    // event saw before
+    let used_up_now = |e: &Event| {
         provider_for(e).is_some_and(|p| {
             p.window(e.window_id.as_deref().unwrap_or(""))
-                .is_some_and(|w| held_by_weekly(w, Some(p), now).is_some())
+                .is_some_and(|w| {
+                    let s = at_display_time(w, now, Some(p));
+                    !s.reset_passed && s.w.used_percent >= 100.0
+                })
         })
     };
     // A reminder counts for an event of the same account only: by stamps, and one without a stamp only while no switch is known
@@ -570,7 +574,7 @@ pub fn select_alerts(
                     || has(&warned, e)
                     || limit_in_batch(e)
                     || has(&limits, e)
-                    || held_now(e)
+                    || used_up_now(e)
                 {
                     continue;
                 }

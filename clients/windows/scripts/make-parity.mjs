@@ -277,6 +277,15 @@ cases.push({
   }),
   offsets: [0, 100, 200],
 });
+cases.push({
+  name: "a 5h limit used up while the weekly reset is unknown is held",
+  body: body({
+    claude: provider([win("five_hour", 100, { resets: 60 }), win("seven_day", 100, { resets: null })], { blocked: true }),
+    codex: provider([win("five_hour", 40, { resets: 60 }), win("seven_day", 100, { resets: null })], { blocked: true }),
+    gemini: null,
+  }),
+  offsets: [0, 90],
+});
 
 cases.push({
   name: "small remainders, odd names and scopes",

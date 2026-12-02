@@ -259,10 +259,6 @@ fn pump() {
     set_balloon(true);
     if unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) }.as_bool() {
         unsafe { SetTimer(Some(hwnd), T_BALLOON, BALLOON_MAX_MS, None) };
-        // The update notice is told once Windows took it
-        if is_update {
-            crate::update::shown();
-        }
     } else {
         set_balloon(false);
         match note {
@@ -270,6 +266,16 @@ fn pump() {
             None => crate::update::put_back((title, body)),
         }
     }
+}
+
+/** The balloon shown is the update notice */
+fn balloon_is_update() -> bool {
+    TRAY.with(|t| {
+        t.try_borrow()
+            .ok()
+            .and_then(|t| t.as_ref().map(|s| s.balloon && s.balloon_update))
+            == Some(true)
+    })
 }
 
 /** The balloon closed (or is taken as closed): the next one */
@@ -365,14 +371,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             crate::settings::open_overview();
         } else if event == WM_RBUTTONUP {
             show_menu(hwnd);
+        } else if event == NIN_BALLOONSHOW {
+            // The update notice is told once Windows shows it (one dropped in quiet time is told with a later check)
+            if balloon_is_update() {
+                crate::update::shown();
+            }
         } else if event == NIN_BALLOONUSERCLICK {
             // A click on a notification opens the Overview (on a newer version's, its release page)
-            let update = TRAY.with(|t| {
-                t.try_borrow()
-                    .ok()
-                    .and_then(|t| t.as_ref().map(|s| s.balloon_update))
-            });
-            if update == Some(true) {
+            if balloon_is_update() {
+                crate::update::shown();
                 crate::update::open_release();
             } else {
                 crate::settings::open_overview();

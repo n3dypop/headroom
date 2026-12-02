@@ -7,7 +7,7 @@
 //!   window for the earliest (only while one is planned); each is shown once in its cycle, and only up to 10 minutes late
 //!
 //! What was told is kept in notify.json beside the settings file (the cursor and the server it is for, the cycles told, the
-//! reminders, the events shown, the notifications not shown yet; never a token), written when it changes (off the state's lock;
+//! reminders, the events shown, the alerts not shown yet; never a token), written when it changes (off the state's lock;
 //! one that failed is written again with the next read, and when the app quits). New settings start a fresh state (a new token for
 //! the same server keeps the reminders shown, the cycles told and the events shown).
 
@@ -103,7 +103,8 @@ struct Kept {
     reminders: Vec<Timed>,
     #[serde(default)]
     delivered: Vec<u64>,
-    /** Notifications not shown yet (one at a time), so quitting meanwhile doesn't lose them */
+    /** Notifications not shown yet (one at a time), so quitting meanwhile doesn't lose them: an alert is shown at the next start, a
+     * reminder is planned again */
     #[serde(default)]
     waiting: VecDeque<Notice>,
 }
@@ -116,16 +117,25 @@ impl Kept {
         }
     }
 
-    /** Only what could have been written here, and no more than kept. Notifications that waited too long go unshown (an alert
-     * the widget would no longer tell, a reminder past REMINDER_WAIT_MS) */
+    /** Only what could have been written here, and no more than kept. Of the notifications not shown before the app quit, an
+     * alert stays to be shown (unless the widget would no longer tell it); a reminder is not shown as it was but planned again,
+     * so its time, its account and the forecast are judged anew (one past REMINDER_WAIT_MS goes unshown) */
     fn checked(mut self, now: f64) -> Kept {
+        let unshown: HashSet<String> = self
+            .waiting
+            .iter()
+            .filter_map(|n| n.reminder.clone())
+            .collect();
+        for r in &mut self.reminders {
+            if unshown.contains(&r.id) {
+                r.fired = false;
+            }
+        }
         self.waiting.retain(|n| {
-            let wait = if n.alert {
-                ALERT_MAX_AGE_MINUTES * 60_000.0
-            } else {
-                REMINDER_WAIT_MS
-            };
-            n.at.is_finite() && n.at <= now && now - n.at <= wait
+            n.alert
+                && n.at.is_finite()
+                && n.at <= now
+                && now - n.at <= ALERT_MAX_AGE_MINUTES * 60_000.0
         });
         self.waiting.truncate(MAX_WAITING);
         // Numbers past what the server writes (a file edited by hand): none
@@ -155,6 +165,9 @@ pub struct Notice {
     pub body: String,
     #[serde(default)]
     at: f64,
+    /** A time reminder's identifier */
+    #[serde(default)]
+    reminder: Option<String>,
 }
 
 struct State {
@@ -202,8 +215,9 @@ fn retry_of(st: &State) -> Change {
     }
 }
 
-/** The app is quitting: a write that failed is tried once more */
+/** The app is quitting: a write that failed (also one under way now) is tried once more */
 pub fn flush() {
+    drop(WRITTEN.lock().unwrap_or_else(|e| e.into_inner()));
     let change = lock().as_ref().and_then(retry_of);
     write_out(change);
 }
@@ -339,13 +353,15 @@ fn keep_waiting(st: &mut State, alerts: bool, reminders: bool) {
         .retain(|n| if n.alert { alerts } else { reminders });
 }
 
-fn show(st: &mut State, alert: bool, title: String, body: String) {
+/** Queues a notification: an alert (`reminder` None) or a time reminder's */
+fn show(st: &mut State, reminder: Option<String>, title: String, body: String) {
     if st.kept.waiting.len() < MAX_WAITING {
         st.kept.waiting.push_back(Notice {
-            alert,
+            alert: reminder.is_none(),
             title,
             body,
             at: crate::now_ms() as f64,
+            reminder,
         });
     }
 }
@@ -358,9 +374,10 @@ fn run_mark() -> String {
     format!("{:08x}", h.finish() as u32)
 }
 
-/** Right after a view read that worked (the reader's thread): the new events read and told. `alerts` is the switch as it was for
- * the read */
-pub fn after_read(generation: u64, server: &str, token: &str, view: &View, alerts: bool) {
+/** Right after a view read that worked (the reader's thread): the new events read and told, with the switches as they are now
+ * (one turned on during the view's read counts) */
+pub fn after_read(generation: u64, server: &str, token: &str, view: &View) {
+    let alerts = crate::prefs().notify_alerts;
     // Off: the cursor is forgotten, so turning them on again starts from then (old events are not told)
     let Some(cursor) = with(generation, server, |st| {
         if !alerts {
@@ -482,7 +499,7 @@ fn take_events(
         .min();
     st.kept.cursor = Some(wait.map_or(last, |n| after.max(n - 1)));
     for n in &notes {
-        show(st, true, n.title.clone(), n.body.clone());
+        show(st, None, n.title.clone(), n.body.clone());
     }
     !notes.is_empty()
 }
@@ -654,7 +671,7 @@ fn reconcile(
     {
         r.fired = true;
         shown = true;
-        show(st, false, r.title.clone(), r.body.clone());
+        show(st, Some(r.id.clone()), r.title.clone(), r.body.clone());
     }
     // Every one waiting, then those shown, the latest first
     out.sort_by(|a, b| a.fired.cmp(&b.fired).then(b.fire_at.total_cmp(&a.fire_at)));
@@ -687,8 +704,8 @@ mod tests {
     #[test]
     fn a_switch_turned_off_drops_what_of_its_kind_waits() {
         let mut st = state();
-        show(&mut st, true, "a".into(), "alert".into());
-        show(&mut st, false, "r".into(), "reminder".into());
+        show(&mut st, None, "a".into(), "alert".into());
+        show(&mut st, Some("x".into()), "r".into(), "reminder".into());
         keep_waiting(&mut st, true, false);
         assert_eq!(st.kept.waiting.len(), 1);
         assert!(st.kept.waiting[0].alert);
@@ -709,20 +726,31 @@ mod tests {
             (k.cursor, k.delivered, k.reminders.len()),
             (None, vec![3], 0)
         );
-        // Notifications not shown before the app quit: shown after, unless they waited too long
+        // Notifications not shown before the app quit: an alert is shown after, unless it waited too long; a reminder is planned
+        // again (not shown as it was)
         let k: Kept = serde_json::from_value(json!({
             "server": "https://a.example",
+            "reminders": [
+                { "id": "r1", "kind": "back", "provider": "claude", "window_id": "five_hour", "cycle": NOW, "fire_at": NOW, "fired": true },
+                { "id": "r2", "kind": "back", "provider": "codex", "window_id": "five_hour", "cycle": NOW, "fire_at": NOW, "fired": true }
+            ],
             "waiting": [
                 { "alert": true, "title": "a", "body": "recent alert", "at": NOW - 60.0 * MIN },
                 { "alert": true, "title": "a", "body": "old alert", "at": NOW - 13.0 * 60.0 * MIN },
-                { "alert": false, "title": "r", "body": "recent reminder", "at": NOW - 5.0 * MIN },
-                { "alert": false, "title": "r", "body": "late reminder", "at": NOW - 11.0 * MIN },
+                { "alert": false, "title": "r", "body": "reminder", "at": NOW - 5.0 * MIN, "reminder": "r1" },
                 { "alert": true, "title": "a", "body": "no time" }
             ]
         }))
         .unwrap();
-        let bodies: Vec<String> = k.checked(NOW).waiting.into_iter().map(|n| n.body).collect();
-        assert_eq!(bodies, ["recent alert", "recent reminder"]);
+        let k = k.checked(NOW);
+        let bodies: Vec<&str> = k.waiting.iter().map(|n| n.body.as_str()).collect();
+        assert_eq!(bodies, ["recent alert"]);
+        let fired: Vec<(&str, bool)> = k
+            .reminders
+            .iter()
+            .map(|r| (r.id.as_str(), r.fired))
+            .collect();
+        assert_eq!(fired, [("r1", false), ("r2", true)]);
         // Not numbers where numbers go: the file isn't taken (a fresh state), never a panic
         assert!(serde_json::from_value::<Kept>(json!({ "cursor": -1 })).is_err());
         assert!(serde_json::from_value::<Kept>(json!({ "cursor": 1.5 })).is_err());

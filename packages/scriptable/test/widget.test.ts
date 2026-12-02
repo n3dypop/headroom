@@ -156,6 +156,9 @@ test("A 5-hour limit used up on its own until after the weekly one resets keeps 
   assert.deepEqual([own.resets_at, own.held_by_weekly ?? false], [five.resets_at, false]);
   // Its reset unknown: not given the weekly one's either
   assert.equal(lib.atDisplayTime({ ...five, resets_at: null }, NOW, p).resets_at, null);
+  // The weekly reset unknown: held (its reset not known either), as before
+  const unknown = { ...p, windows: { ...p.windows, seven_day: { ...weekly, resets_at: null } } };
+  assert.deepEqual([lib.atDisplayTime(five, NOW, unknown).resets_at, lib.atDisplayTime(five, NOW, unknown).used_percent], [null, 100]);
   // It resets first: held until the weekly one resets
   const sooner = { ...five, resets_at: new Date(NOW.getTime() + 1_800_000).toISOString() };
   assert.equal(lib.atDisplayTime(sooner, NOW, p).resets_at, weekly.resets_at);
@@ -2651,7 +2654,11 @@ test("Alerts: a limit that runs out rings at most three times per cycle (warning
   heldView.claude.windows.seven_day = { ...heldView.claude.windows.seven_day, used_percent: 100,
     resets_at: new Date(NOTE_NOW.getTime() + 2 * 86_400_000).toISOString() };
   assert.deepEqual(titles(lib.selectAlerts([ev(4, "threshold", { threshold: 95 })], heldView, NOTE_NOW, { told, times: false })), []);
+  // Used up on its own in the view (its limit event not read yet): not told either
   heldView.claude.windows.seven_day.used_percent = 90;
+  heldView.claude.windows.five_hour.used_percent = 100;
+  assert.deepEqual(titles(lib.selectAlerts([ev(4, "threshold", { threshold: 95 })], heldView, NOTE_NOW, { told, times: false })), []);
+  heldView.claude.windows.five_hour.used_percent = 95;
   assert.equal(titles(lib.selectAlerts([ev(4, "threshold", { threshold: 95 })], heldView, NOTE_NOW, { told, times: false })).length, 1,
     "told while the weekly limit has room");
   // Time reminders on: their run-out reminder rings on time, so the events' warnings are not told

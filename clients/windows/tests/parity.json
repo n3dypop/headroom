@@ -33651,6 +33651,879 @@
    ]
   },
   {
+   "name": "a 5h limit used up while the weekly reset is unknown is held",
+   "body": {
+    "view_version": 1,
+    "data_version": 7,
+    "boundaries": null,
+    "claude": {
+     "status": "ok",
+     "plan": "pro",
+     "error_code": null,
+     "blocked": true,
+     "collector": "desktop",
+     "main_window_ids": "five_hour,seven_day",
+     "window_ids": "five_hour,seven_day",
+     "windows": {
+      "five_hour": {
+       "id": "five_hour",
+       "label": "five_hour",
+       "scope": null,
+       "used_percent": 100,
+       "recent_consumed_percent": null,
+       "recent_quality": "unknown",
+       "recent_minutes": 60,
+       "confidence": "high",
+       "fetched_at": "2026-11-16T13:04:00.000Z",
+       "resets_at": "2026-11-16T14:05:00.000Z",
+       "eta_at": null,
+       "reset_first": null,
+       "eta_minutes": null,
+       "rate_15m": null,
+       "rate_60m": null,
+       "rate_24h": null,
+       "rate_pace": 0,
+       "detail_only": false
+      },
+      "seven_day": {
+       "id": "seven_day",
+       "label": "seven_day",
+       "scope": null,
+       "used_percent": 100,
+       "recent_consumed_percent": null,
+       "recent_quality": "unknown",
+       "recent_minutes": 1440,
+       "confidence": "high",
+       "fetched_at": "2026-11-16T13:04:00.000Z",
+       "resets_at": null,
+       "eta_at": null,
+       "reset_first": null,
+       "eta_minutes": null,
+       "rate_15m": null,
+       "rate_60m": null,
+       "rate_24h": null,
+       "rate_pace": 0,
+       "detail_only": false
+      }
+     }
+    },
+    "codex": {
+     "status": "ok",
+     "plan": "pro",
+     "error_code": null,
+     "blocked": true,
+     "collector": "desktop",
+     "main_window_ids": "five_hour,seven_day",
+     "window_ids": "five_hour,seven_day",
+     "windows": {
+      "five_hour": {
+       "id": "five_hour",
+       "label": "five_hour",
+       "scope": null,
+       "used_percent": 40,
+       "recent_consumed_percent": null,
+       "recent_quality": "unknown",
+       "recent_minutes": 60,
+       "confidence": "high",
+       "fetched_at": "2026-11-16T13:04:00.000Z",
+       "resets_at": "2026-11-16T14:05:00.000Z",
+       "eta_at": null,
+       "reset_first": null,
+       "eta_minutes": null,
+       "rate_15m": null,
+       "rate_60m": null,
+       "rate_24h": null,
+       "rate_pace": 0,
+       "detail_only": false
+      },
+      "seven_day": {
+       "id": "seven_day",
+       "label": "seven_day",
+       "scope": null,
+       "used_percent": 100,
+       "recent_consumed_percent": null,
+       "recent_quality": "unknown",
+       "recent_minutes": 1440,
+       "confidence": "high",
+       "fetched_at": "2026-11-16T13:04:00.000Z",
+       "resets_at": null,
+       "eta_at": null,
+       "reset_first": null,
+       "eta_minutes": null,
+       "rate_15m": null,
+       "rate_60m": null,
+       "rate_24h": null,
+       "rate_pace": 0,
+       "detail_only": false
+      }
+     }
+    },
+    "gemini": null
+   },
+   "shown": [
+    {
+     "now": "2026-11-16T13:05:00.000Z",
+     "cells": [
+      {
+       "provider": "codex",
+       "name": "Codex",
+       "plan": "Pro",
+       "color": "#6E7CF7",
+       "headline": {
+        "id": "five_hour",
+        "text": "0%",
+        "pieces": {
+         "solid": 0,
+         "projected": 0,
+         "recent": 0,
+         "faded": false,
+         "runsOut": false
+        },
+        "warn": false
+       },
+       "weekly": {
+        "pieces": {
+         "solid": 0,
+         "projected": 0,
+         "recent": 0,
+         "faded": false,
+         "runsOut": false
+        }
+       },
+       "stale": false,
+       "fresh": {
+        "level": "limit",
+        "color": "#FF3B30"
+       },
+       "message": null,
+       "rows": [
+        {
+         "missing": false,
+         "id": "five_hour",
+         "label": "5h limit",
+         "left": "0% left",
+         "pace": "",
+         "time": "? Reset unknown",
+         "warn": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": false,
+          "runsOut": false
+         }
+        },
+        {
+         "missing": false,
+         "id": "seven_day",
+         "label": "Wk limit",
+         "left": "0% left",
+         "pace": "",
+         "time": "? Reset unknown",
+         "warn": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": false,
+          "runsOut": false
+         }
+        }
+       ]
+      },
+      {
+       "provider": "claude",
+       "name": "Claude",
+       "plan": "Pro",
+       "color": "#D97757",
+       "headline": {
+        "id": "five_hour",
+        "text": "0%",
+        "pieces": {
+         "solid": 0,
+         "projected": 0,
+         "recent": 0,
+         "faded": false,
+         "runsOut": false
+        },
+        "warn": false
+       },
+       "weekly": {
+        "pieces": {
+         "solid": 0,
+         "projected": 0,
+         "recent": 0,
+         "faded": false,
+         "runsOut": false
+        }
+       },
+       "stale": false,
+       "fresh": {
+        "level": "limit",
+        "color": "#FF3B30"
+       },
+       "message": null,
+       "rows": [
+        {
+         "missing": false,
+         "id": "five_hour",
+         "label": "5h limit",
+         "left": "0% left",
+         "pace": "",
+         "time": "? Reset unknown",
+         "warn": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": false,
+          "runsOut": false
+         }
+        },
+        {
+         "missing": false,
+         "id": "seven_day",
+         "label": "Wk limit",
+         "left": "0% left",
+         "pace": "",
+         "time": "? Reset unknown",
+         "warn": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": false,
+          "runsOut": false
+         }
+        }
+       ]
+      }
+     ],
+     "tray": {
+      "lines": [
+       "Codex — 0% left (5h limit) · ? Reset unknown",
+       "Claude — 0% left (5h limit) · ? Reset unknown"
+      ],
+      "tooltip": "Headroom — Codex 0% · Claude 0%"
+     },
+     "details": [
+      {
+       "provider": "codex",
+       "name": "Codex",
+       "color": "#6E7CF7",
+       "plan": "Pro",
+       "collector": "desktop",
+       "age": "1m",
+       "fresh": {
+        "level": "limit",
+        "color": "#FF3B30"
+       },
+       "message": null,
+       "missing_five_hour": false,
+       "limits": [
+        {
+         "id": "five_hour",
+         "label": "5h limit",
+         "left": "0%",
+         "old": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": false,
+          "runsOut": false
+         },
+         "tiles": [
+          {
+           "caption": "↻ Reset",
+           "main": "—",
+           "sub": "unknown",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "⊘ Forecast",
+           "main": "At limit",
+           "sub": "until reset",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "Confidence",
+           "main": "High",
+           "sub": "worst: now",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "↗︎ Pace",
+           "main": "—",
+           "sub": "not measured",
+           "warn": false,
+           "wide": true
+          },
+          {
+           "caption": "◔ Recent",
+           "main": "—",
+           "sub": "no data",
+           "warn": false,
+           "wide": false
+          }
+         ]
+        },
+        {
+         "id": "seven_day",
+         "label": "Weekly limit",
+         "left": "0%",
+         "old": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": false,
+          "runsOut": false
+         },
+         "tiles": [
+          {
+           "caption": "↻ Reset",
+           "main": "—",
+           "sub": "unknown",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "⊘ Forecast",
+           "main": "At limit",
+           "sub": "until reset",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "Confidence",
+           "main": "High",
+           "sub": "worst: now",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "↗︎ Pace",
+           "main": "—",
+           "sub": "not measured",
+           "warn": false,
+           "wide": true
+          },
+          {
+           "caption": "◔ Recent",
+           "main": "—",
+           "sub": "no data",
+           "warn": false,
+           "wide": false
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "provider": "claude",
+       "name": "Claude",
+       "color": "#D97757",
+       "plan": "Pro",
+       "collector": "desktop",
+       "age": "1m",
+       "fresh": {
+        "level": "limit",
+        "color": "#FF3B30"
+       },
+       "message": null,
+       "missing_five_hour": false,
+       "limits": [
+        {
+         "id": "five_hour",
+         "label": "5h limit",
+         "left": "0%",
+         "old": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": false,
+          "runsOut": false
+         },
+         "tiles": [
+          {
+           "caption": "↻ Reset",
+           "main": "—",
+           "sub": "unknown",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "⊘ Forecast",
+           "main": "At limit",
+           "sub": "until reset",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "Confidence",
+           "main": "High",
+           "sub": "worst: now",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "↗︎ Pace",
+           "main": "—",
+           "sub": "not measured",
+           "warn": false,
+           "wide": true
+          },
+          {
+           "caption": "◔ Recent",
+           "main": "—",
+           "sub": "no data",
+           "warn": false,
+           "wide": false
+          }
+         ]
+        },
+        {
+         "id": "seven_day",
+         "label": "Weekly limit",
+         "left": "0%",
+         "old": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": false,
+          "runsOut": false
+         },
+         "tiles": [
+          {
+           "caption": "↻ Reset",
+           "main": "—",
+           "sub": "unknown",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "⊘ Forecast",
+           "main": "At limit",
+           "sub": "until reset",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "Confidence",
+           "main": "High",
+           "sub": "worst: now",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "↗︎ Pace",
+           "main": "—",
+           "sub": "not measured",
+           "warn": false,
+           "wide": true
+          },
+          {
+           "caption": "◔ Recent",
+           "main": "—",
+           "sub": "no data",
+           "warn": false,
+           "wide": false
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "now": "2026-11-16T14:35:00.000Z",
+     "cells": [
+      {
+       "provider": "codex",
+       "name": "Codex",
+       "plan": "Pro",
+       "color": "#6E7CF7",
+       "headline": {
+        "id": "five_hour",
+        "text": "0%",
+        "pieces": {
+         "solid": 0,
+         "projected": 0,
+         "recent": 0,
+         "faded": true,
+         "runsOut": false
+        },
+        "warn": false
+       },
+       "weekly": {
+        "pieces": {
+         "solid": 0,
+         "projected": 0,
+         "recent": 0,
+         "faded": true,
+         "runsOut": false
+        }
+       },
+       "stale": false,
+       "fresh": {
+        "level": "limit",
+        "color": "#FF3B30"
+       },
+       "message": null,
+       "rows": [
+        {
+         "missing": false,
+         "id": "five_hour",
+         "label": "5h limit",
+         "left": "0% left",
+         "pace": "",
+         "time": "? Reset unknown",
+         "warn": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": true,
+          "runsOut": false
+         }
+        },
+        {
+         "missing": false,
+         "id": "seven_day",
+         "label": "Wk limit",
+         "left": "0% left",
+         "pace": "",
+         "time": "? Reset unknown",
+         "warn": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": true,
+          "runsOut": false
+         }
+        }
+       ]
+      },
+      {
+       "provider": "claude",
+       "name": "Claude",
+       "plan": "Pro",
+       "color": "#D97757",
+       "headline": {
+        "id": "five_hour",
+        "text": "0%",
+        "pieces": {
+         "solid": 0,
+         "projected": 0,
+         "recent": 0,
+         "faded": true,
+         "runsOut": false
+        },
+        "warn": false
+       },
+       "weekly": {
+        "pieces": {
+         "solid": 0,
+         "projected": 0,
+         "recent": 0,
+         "faded": true,
+         "runsOut": false
+        }
+       },
+       "stale": false,
+       "fresh": {
+        "level": "limit",
+        "color": "#FF3B30"
+       },
+       "message": null,
+       "rows": [
+        {
+         "missing": false,
+         "id": "five_hour",
+         "label": "5h limit",
+         "left": "0% left",
+         "pace": "",
+         "time": "? Reset unknown",
+         "warn": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": true,
+          "runsOut": false
+         }
+        },
+        {
+         "missing": false,
+         "id": "seven_day",
+         "label": "Wk limit",
+         "left": "0% left",
+         "pace": "",
+         "time": "? Reset unknown",
+         "warn": false,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": true,
+          "runsOut": false
+         }
+        }
+       ]
+      }
+     ],
+     "tray": {
+      "lines": [
+       "Codex — 0% left (5h limit) · ? Reset unknown",
+       "Claude — 0% left (5h limit) · ? Reset unknown"
+      ],
+      "tooltip": "Headroom — Codex 0% · Claude 0%"
+     },
+     "details": [
+      {
+       "provider": "codex",
+       "name": "Codex",
+       "color": "#6E7CF7",
+       "plan": "Pro",
+       "collector": "desktop",
+       "age": "1h 31m",
+       "fresh": {
+        "level": "limit",
+        "color": "#FF3B30"
+       },
+       "message": null,
+       "missing_five_hour": false,
+       "limits": [
+        {
+         "id": "five_hour",
+         "label": "5h limit",
+         "left": "0%",
+         "old": true,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": true,
+          "runsOut": false
+         },
+         "tiles": [
+          {
+           "caption": "↻ Reset",
+           "main": "—",
+           "sub": "unknown",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "⊘ Forecast",
+           "main": "At limit",
+           "sub": "until reset",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "Confidence",
+           "main": "High",
+           "sub": "worst: now",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "↗︎ Pace",
+           "main": "—",
+           "sub": "not measured",
+           "warn": false,
+           "wide": true
+          },
+          {
+           "caption": "◔ Recent",
+           "main": "—",
+           "sub": "no data",
+           "warn": false,
+           "wide": false
+          }
+         ]
+        },
+        {
+         "id": "seven_day",
+         "label": "Weekly limit",
+         "left": "0%",
+         "old": true,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": true,
+          "runsOut": false
+         },
+         "tiles": [
+          {
+           "caption": "↻ Reset",
+           "main": "—",
+           "sub": "unknown",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "⊘ Forecast",
+           "main": "At limit",
+           "sub": "until reset",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "Confidence",
+           "main": "High",
+           "sub": "worst: now",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "↗︎ Pace",
+           "main": "—",
+           "sub": "not measured",
+           "warn": false,
+           "wide": true
+          },
+          {
+           "caption": "◔ Recent",
+           "main": "—",
+           "sub": "no data",
+           "warn": false,
+           "wide": false
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "provider": "claude",
+       "name": "Claude",
+       "color": "#D97757",
+       "plan": "Pro",
+       "collector": "desktop",
+       "age": "1h 31m",
+       "fresh": {
+        "level": "limit",
+        "color": "#FF3B30"
+       },
+       "message": null,
+       "missing_five_hour": false,
+       "limits": [
+        {
+         "id": "five_hour",
+         "label": "5h limit",
+         "left": "0%",
+         "old": true,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": true,
+          "runsOut": false
+         },
+         "tiles": [
+          {
+           "caption": "↻ Reset",
+           "main": "—",
+           "sub": "unknown",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "⊘ Forecast",
+           "main": "At limit",
+           "sub": "until reset",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "Confidence",
+           "main": "High",
+           "sub": "worst: now",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "↗︎ Pace",
+           "main": "—",
+           "sub": "not measured",
+           "warn": false,
+           "wide": true
+          },
+          {
+           "caption": "◔ Recent",
+           "main": "—",
+           "sub": "no data",
+           "warn": false,
+           "wide": false
+          }
+         ]
+        },
+        {
+         "id": "seven_day",
+         "label": "Weekly limit",
+         "left": "0%",
+         "old": true,
+         "pieces": {
+          "solid": 0,
+          "projected": 0,
+          "recent": 0,
+          "faded": true,
+          "runsOut": false
+         },
+         "tiles": [
+          {
+           "caption": "↻ Reset",
+           "main": "—",
+           "sub": "unknown",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "⊘ Forecast",
+           "main": "At limit",
+           "sub": "until reset",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "Confidence",
+           "main": "High",
+           "sub": "worst: now",
+           "warn": false,
+           "wide": false
+          },
+          {
+           "caption": "↗︎ Pace",
+           "main": "—",
+           "sub": "not measured",
+           "warn": false,
+           "wide": true
+          },
+          {
+           "caption": "◔ Recent",
+           "main": "—",
+           "sub": "no data",
+           "warn": false,
+           "wide": false
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
    "name": "small remainders, odd names and scopes",
    "body": {
     "view_version": 1,

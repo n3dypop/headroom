@@ -641,8 +641,9 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
    - **Limits:** it shows the default providers (it takes no parameter). A click opens Headroom's window at the Overview (starting
      the app first if it isn't running). New values can take up to 15 minutes to appear, since macOS limits how often a widget is
      redrawn. When the app can't read the server, or hasn't read it
-     for 20 minutes (it isn't running), the widget says **Can't update** with the age of its values; before a server is set it says
-     **Open Headroom to connect**; the sample is marked **Demo**.
+     for 20 minutes (it isn't running), the widget says **Can't update** with the age of its values; when the app was force quit or
+     crashed, that can take up to an hour (**Quit Headroom** says it at once). Before a server is set it says **Open Headroom to
+     connect**; the sample is marked **Demo**.
 8. **Remove it:** in **Settings**, turn off starting at login and choose **Remove token** (or delete the `headroom-desktop` items in
    Keychain Access), then choose **Quit Headroom** and delete `Headroom.app` and `~/Library/Application Support/Headroom/`. Remove its line from `TOKENS` on the server too.
 

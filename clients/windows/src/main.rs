@@ -217,9 +217,10 @@ pub fn snapshot() -> Snapshot {
 }
 
 /** In live mode: the settings' generation, the server and the settings (to take the token from, off the window's thread) */
-/** The values shown are the ones saved before the app started (no read has worked yet) */
-pub fn showing_cache() -> bool {
-    inner().cached_at.is_some()
+/** Whether a view is the one read last for these settings (not the values saved before the start, nor a view replaced since) */
+pub fn is_read_view(view: &Arc<View>) -> bool {
+    let i = inner();
+    i.cached_at.is_none() && i.view.as_ref().is_some_and(|v| Arc::ptr_eq(v, view))
 }
 
 pub fn live_job() -> Option<(u64, String, Settings)> {
@@ -598,11 +599,10 @@ fn reader(rx: mpsc::Receiver<()>) {
                     i.generation,
                     i.settings.url.clone(),
                     server::read_token(&i.settings),
-                    i.settings.prefs.notify_alerts,
                 )
             })
         };
-        if let Some((generation, url, token, alerts)) = job {
+        if let Some((generation, url, token)) = job {
             let result = token
                 .as_deref()
                 .ok_or(ReadError::NotSetUp)
@@ -632,7 +632,7 @@ fn reader(rx: mpsc::Receiver<()>) {
                 if let (true, Some(body)) = (taken, body.as_ref()) {
                     save_cache(generation, &url, body, view.data_version);
                 }
-                notifier::after_read(generation, &url, token, &view, alerts);
+                notifier::after_read(generation, &url, token, &view);
             }
         }
         let wait = {

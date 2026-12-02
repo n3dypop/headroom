@@ -152,13 +152,23 @@ public struct WidgetSnapshot: Equatable {
         return s
     }
 
-    /** Whether the widget would draw the same: the time of the read counts only while it is shown (the values are the last ones) */
+    /** Whether the widget would draw the same: the time of the read counts only while it is shown (the values are the last ones);
+     * the server's number for its data never does (it moves with every save, also when nothing else changed) */
     public func sameShown(as other: WidgetSnapshot) -> Bool {
         var a = self
         var b = other
         if !a.stale { a.readAt = nil }
         if !b.stale { b.readAt = nil }
+        a.view = a.view.map(Self.unnumbered)
+        b.view = b.view.map(Self.unnumbered)
         return a == b
+    }
+
+    /** A view without the server's number for its data */
+    private static func unnumbered(_ view: JSON) -> JSON {
+        guard case .object(var o) = view else { return view }
+        o["data_version"] = nil
+        return .object(o)
     }
 
     public var json: JSON {

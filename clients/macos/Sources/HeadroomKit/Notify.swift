@@ -401,10 +401,12 @@ public func selectAlerts(_ events: [Event], _ view: View?, _ now: Double, _ tz: 
         guard let v = viewFor(e), let name = e.provider else { return nil }
         return v.provider(name)
     }
-    /** A 5-hour limit the view shows held by a used-up weekly one: none of it is left, whatever the event saw before */
-    func heldNow(_ e: Event) -> Bool {
+    /** A limit the view shows used up (on its own, or a 5-hour one held by a used-up weekly one): none of it is left, whatever the
+     * event saw before */
+    func usedUpNow(_ e: Event) -> Bool {
         guard let p = providerOf(e), let id = e.windowId, let w = p.window(id) else { return false }
-        return heldByWeekly(w, p, now) != nil
+        let s = atDisplayTime(w, now, p)
+        return !s.resetPassed && s.w.usedPercent >= 100
     }
     func stillFull(_ e: Event) -> Bool {
         guard let p = providerOf(e) else { return false }
@@ -467,7 +469,7 @@ public func selectAlerts(_ events: [Event], _ view: View?, _ now: Double, _ tz: 
             }
             push(e, "\(eventPhrase(e)) · usable again")
         } else if soonWarning || (e.kind == "threshold" && e.threshold == 95) {
-            if opts.times || !overall || e.provider == nil || has(warned, e) || limitInBatch(e) || has(limits, e) || heldNow(e) { continue }
+            if opts.times || !overall || e.provider == nil || has(warned, e) || limitInBatch(e) || has(limits, e) || usedUpNow(e) { continue }
             var text = eventPhrase(e) + back
             if e.kind == "soon" {
                 // The run-out time: the view's forecast now if it has the limit (a forecast that lasts drops the warning), otherwise at
