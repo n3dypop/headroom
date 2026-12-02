@@ -632,9 +632,10 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
    bundle version never checks for new versions). As on Windows, **Update to vX.Y.Z** in the menu bar menu installs that version:
    Headroom downloads the release's package, uses it only if the release's signature checks out, checks the `Headroom.app` in it
    (this app, that version, its signature whole), swaps it with the app in place in one step (the one before goes to the Trash)
-   and starts again. The folder `Headroom.app` is in must be one you can write to and other people can't (`/Applications` is, for
-   an administrator on a Mac of their own). When it can't install, a notification says why, and a click on it opens the release's
-   page. Since the app has only an ad-hoc signature, macOS may ask again after an update whether Headroom may use the
+   and starts again (started at login, macOS starts it again, within a minute of when it last started). The folder `Headroom.app`
+   is in must be one you can write to and other people can't (`/Applications` is, for an administrator on a Mac of their own).
+   When it can't install, the menu says why under **Update to vX.Y.Z**, and so does a notification, which opens the release's page
+   when clicked. Since the app has only an ad-hoc signature, macOS may ask again after an update whether Headroom may use the
    `headroom-desktop` keychain item: enter your password and choose **Always Allow**. The first version that can update itself
    (after 0.3.1) is installed by hand. **Notifications** are macOS notifications: the first
    time, macOS asks whether Headroom may send them; if they are turned off there, the page says so and opens System Settings ›

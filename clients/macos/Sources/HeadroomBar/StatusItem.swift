@@ -16,8 +16,10 @@ final class StatusItemController: NSObject {
     var openOverview: (() -> Void)?
     /** A newer version, offered at the top of the menu */
     private var update: Version?
-    /** The version offered is being installed */
-    private var installing = false
+    /** The version being installed (it may no longer be the one offered) */
+    private var installing: Version?
+    /** Why the last try to install the version offered failed (also when notifications are off) */
+    private var failed: String?
     /** Told when Update is chosen */
     var install: ((Version) -> Void)?
 
@@ -106,22 +108,32 @@ final class StatusItemController: NSObject {
         rebuild()
     }
 
-    /** Offers a newer version at the top of the menu, or no longer; while it is installed, says so (dimmed) */
-    func setUpdate(_ v: Version?, installing: Bool) {
-        if v == update && installing == self.installing { return }
+    /** Offers a newer version at the top of the menu, or no longer; while one is installed, says which (dimmed); after a failed try,
+     * says why under it */
+    func setUpdate(_ v: Version?, installing: Version?, failed: String?) {
+        if v == update && installing == self.installing && failed == self.failed { return }
         update = v
         self.installing = installing
+        self.failed = failed
         rebuild()
     }
 
     private func rebuild() {
         let menu = NSMenu()
-        if let v = update {
-            let get = NSMenuItem(title: installing ? "Updating to v\(v)…" : "Update to v\(v)",
-                                 action: #selector(installUpdate), keyEquivalent: "")
+        if let v = installing {
+            let busy = NSMenuItem(title: "Updating to v\(v)…", action: nil, keyEquivalent: "")
+            busy.isEnabled = false
+            menu.addItem(busy)
+            menu.addItem(.separator())
+        } else if let v = update {
+            let get = NSMenuItem(title: "Update to v\(v)", action: #selector(installUpdate), keyEquivalent: "")
             get.target = self
-            get.isEnabled = !installing
             menu.addItem(get)
+            if let failed {
+                let why = NSMenuItem(title: "Couldn't update: \(failed)", action: nil, keyEquivalent: "")
+                why.isEnabled = false
+                menu.addItem(why)
+            }
             menu.addItem(.separator())
         }
         let open = NSMenuItem(title: "Open Headroom", action: #selector(showOverview), keyEquivalent: "")
@@ -156,7 +168,7 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func installUpdate() {
-        if let v = update, !installing { install?(v) }
+        if let v = update, installing == nil { install?(v) }
     }
 
     @objc private func showOverview() {

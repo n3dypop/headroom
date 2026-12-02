@@ -81,6 +81,13 @@ final class Updates {
     private var busy = false
     /** The version being installed (Update chosen in the menu) */
     private(set) var installing: Version?
+    /** The version a try to install failed for, and why */
+    private var failure: (v: Version, why: String)?
+    /** Why the last try to install the version offered failed */
+    var failed: String? {
+        guard let failure, failure.v == offered else { return nil }
+        return failure.why
+    }
     private var wasOn: Bool
     /** Told when the version offered may have changed */
     var onChange: (() -> Void)?
@@ -155,6 +162,7 @@ final class Updates {
     func install(_ v: Version) {
         guard installing == nil, offered == v else { return }
         installing = v
+        failure = nil
         onChange?()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let result = SelfUpdate.install(v)
@@ -166,8 +174,10 @@ final class Updates {
                         NSApp.terminate(nil)
                         return
                     }
-                    notifier.tellUpdateFailed(v, "It is installed, and starts the next time Headroom starts.")
+                    failure = (v, "It is installed, and starts the next time Headroom starts.")
+                    notifier.tellUpdateFailed(v, failure!.why)
                 case .failure(let why):
+                    failure = (v, why.says)
                     notifier.tellUpdateFailed(v, why.says)
                 }
                 onChange?()

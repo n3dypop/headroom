@@ -1,10 +1,12 @@
 // Installing a newer version when Update to vX.Y.Z is chosen in the menu bar's menu (never on its own). The version's package, its
 // checksum record and the release's signature over that record are downloaded (https only, their addresses built from the version);
 // the package is used only when the signature verifies with the key built in (see UpdatePackage.swift). It is unpacked beside the
-// app, in a folder of this user's only; the Headroom.app in it must be this app (its identifier), of that version, with a valid
-// signature. Then the two apps are swapped in one step (rename with RENAME_SWAP: the app's path is never empty), the one before goes
-// to the Trash with that folder (so it can be put back by hand), and the app starts again from the new one: it is started in a
-// session of its own and waits for this one to end. Nothing about the user, their server or their token is sent.
+// app, in a folder of this user's only (no access list, so none inherited lets anyone else write in it); the Headroom.app in it must
+// be this app (its identifier), of that version, with a valid signature. Then the two apps are swapped in one step (rename with
+// RENAME_SWAP: the app's path is never empty), the one before goes to the Trash with that folder (so it can be put back by hand),
+// and the app starts again from the new one. Started by the login item, it ends with a code that has launchd start it again (so
+// launchd still starts it again after a crash); started otherwise, it starts the new one in a session of its own, which waits for
+// this one to end. Nothing about the user, their server or their token is sent.
 
 import AppKit
 import Darwin
@@ -93,6 +95,26 @@ private func run(_ tool: String, _ args: [String]) -> Bool {
     return p.terminationReason == .exit && p.terminationStatus == 0
 }
 
+/** Whether a folder just made is this user's alone: no access list entries (one inherited from the folder above could let others
+ * write in it: it is cleared first), this user's, a folder with mode 0700, and empty */
+private func keptToOneself(_ dir: URL) -> Bool {
+    let path = dir.path
+    if let none = acl_init(0) {
+        _ = acl_set_file(path, ACL_TYPE_EXTENDED, none)
+        acl_free(UnsafeMutableRawPointer(none))
+    }
+    // No list at all (none set, or the volume has none), or one without entries
+    if let acl = acl_get_file(path, ACL_TYPE_EXTENDED) {
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var entry: acl_entry_t?
+        if acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == 0 { return false }
+    }
+    var st = stat()
+    guard lstat(path, &st) == 0, st.st_uid == getuid(), st.st_mode & 0o170000 == 0o040000, st.st_mode & 0o7777 == 0o700
+    else { return false }
+    return (try? FileManager.default.contentsOfDirectory(atPath: path))?.isEmpty == true
+}
+
 /** Why an update couldn't be installed, said in the notification */
 enum UpdateFailure: Error {
     case download, signature, package, folder, ending
@@ -112,6 +134,15 @@ enum SelfUpdate {
     /** The switch of the two apps, and whether the app is quitting (then none starts) */
     private static let switching = NSLock()
     private static var ending = false
+    /** The code launchd starts the login item again after (any but 0 does; this one says why) */
+    static let RESTART_CODE: Int32 = 75
+    /** Set when the app ends for launchd to start the new one: it then ends with RESTART_CODE */
+    private(set) static var restartByLaunchd = false
+
+    /** Started by the login item (launchd's agent of that label, which starts it again when it ends with a code other than 0) */
+    private static var startedByLoginItem: Bool {
+        getppid() == 1 && ProcessInfo.processInfo.environment["XPC_SERVICE_NAME"] == LoginItem.label
+    }
 
     /** The app is quitting: waits for a switch under way, and starts none after */
     static func noMoreSwitches() {
@@ -150,6 +181,7 @@ enum SelfUpdate {
                 try? FileManager.default.removeItem(at: staging)
             }
         }
+        guard keptToOneself(staging) else { return .failure(.folder) }
         let tarball = staging.appendingPathComponent(name)
         guard (try? package.write(to: tarball, options: .withoutOverwriting)) != nil else { return .failure(.folder) }
         guard run("/usr/bin/tar", ["-xzf", tarball.path, "-C", staging.path]) else { return .failure(.package) }
@@ -172,9 +204,14 @@ enum SelfUpdate {
         return .success(app)
     }
 
-    /** Starts the app at `app` in a session of its own (so it outlives this one, also when launchd started this one), telling it to
-     * wait for this process to end. Whether it was started */
+    /** Has the app at `app` start once this one ends: started by the login item, launchd starts it when this one ends with
+     * RESTART_CODE; otherwise it is started now in a session of its own (so it outlives this one), with none of this one's open files,
+     * waiting for this process to end. Whether it will start */
     static func startAgain(_ app: URL) -> Bool {
+        if startedByLoginItem {
+            restartByLaunchd = true
+            return true
+        }
         let path = app.appendingPathComponent("Contents/MacOS/HeadroomBar").path
         var attr: posix_spawnattr_t?
         var files: posix_spawn_file_actions_t?
@@ -182,7 +219,7 @@ enum SelfUpdate {
         defer { posix_spawnattr_destroy(&attr) }
         guard posix_spawn_file_actions_init(&files) == 0 else { return false }
         defer { posix_spawn_file_actions_destroy(&files) }
-        guard posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID)) == 0 else { return false }
+        guard posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0 else { return false }
         for fd in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
             let flags = fd == STDIN_FILENO ? O_RDONLY : O_WRONLY
             guard posix_spawn_file_actions_addopen(&files, fd, "/dev/null", flags, 0) == 0 else { return false }

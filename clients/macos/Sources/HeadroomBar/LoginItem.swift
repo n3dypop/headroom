@@ -2,7 +2,8 @@
 // (Headroom.app/Contents/MacOS/HeadroomBar in the package, or a bare one built from source, which has no app bundle for the system's
 // login items for apps; the agent also gives the restart after a crash, which they don't). Kept by the system only: the
 // settings file doesn't hold it; whether it runs is the system's to say (the user can turn it off in System Settings > Login
-// Items). Used off the main thread. It also starts the app again when it ends abnormally (a crash), not when it is quit.
+// Items). Used off the main thread. It also starts the app again when it ends abnormally (a crash, or the code an update ends it
+// with: SelfUpdate.swift), not when it is quit.
 
 import Foundation
 import HeadroomKit
