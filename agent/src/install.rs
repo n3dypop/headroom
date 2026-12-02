@@ -23,8 +23,8 @@ pub const LOCK_FILE: &str = "agent.lock";
 pub const STOP_WAIT: Duration = Duration::from_secs(120);
 /// How long `start` waits for the agent's session to come up
 const START_WAIT: Duration = Duration::from_secs(30);
-/// How long a stop the agent already took is waited for (it releases its fetch turns, then exits)
-const TAKEN_STOP_WAIT: Duration = Duration::from_secs(60);
+/// How long a stop the agent already took is waited for (it releases its fetch turns, one request per provider, then exits)
+const TAKEN_STOP_WAIT: Duration = STOP_WAIT;
 /// Where earlier versions registered the agent on Windows (removed on install and uninstall)
 pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE: &str = "Headroom";

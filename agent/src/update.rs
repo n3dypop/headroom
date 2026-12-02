@@ -231,14 +231,20 @@ fn new_private_dir() -> Result<Staging, String> {
         const FILE_SHARE_READ: u32 = 1;
         const FILE_SHARE_WRITE: u32 = 2;
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        staging.hold = Some(
-            std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-                .open(&staging.path)
-                .map_err(|e| format!("Cannot open {} ({e})", staging.path.display()))?,
-        );
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(&staging.path)
+            .map_err(|e| format!("Cannot open {} ({e})", staging.path.display()))?;
+        let keeps_acls = keeps_access_lists(&held);
+        staging.hold = Some(held);
+        if !keeps_acls {
+            return Err(format!(
+                "{} is on a drive without access lists (such as FAT32 or exFAT), so the update wasn't unpacked there: point TEMP at a folder on an NTFS drive",
+                staging.path.display()
+            ));
+        }
     }
     if !private_and_empty(&staging.path) {
         return Err(format!(
@@ -247,6 +253,41 @@ fn new_private_dir() -> Result<Staging, String> {
         ));
     }
     Ok(staging)
+}
+
+/// Whether the drive `file` is on keeps access lists (FILE_PERSISTENT_ACLS: NTFS and ReFS do, FAT32 and exFAT don't)
+#[cfg(windows)]
+fn keeps_access_lists(file: &std::fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumeInformationByHandleW(
+            handle: *mut std::ffi::c_void,
+            name: *mut u16,
+            name_len: u32,
+            serial: *mut u32,
+            max_component: *mut u32,
+            flags: *mut u32,
+            fs_name: *mut u16,
+            fs_name_len: u32,
+        ) -> i32;
+    }
+    const FILE_PERSISTENT_ACLS: u32 = 0x0000_0008;
+    let mut flags = 0u32;
+    // SAFETY: the handle is the open file's; only `flags` is asked for (the other outputs are null with length 0)
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut flags,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    ok != 0 && flags & FILE_PERSISTENT_ACLS != 0
 }
 
 /// Creates `path` with a protected access list giving this user (the process token's user) full control and no one else anything;
@@ -405,7 +446,14 @@ fn private_and_empty(path: &Path) -> bool {
     };
     // SAFETY: getuid has no arguments and can't fail
     let me = unsafe { getuid() };
+    // The folder above must not let others rename this one away: it is this user's and others can't write in it, or it is sticky
+    // (like /tmp: only an entry's owner may rename it)
+    let parent_safe = path
+        .parent()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .is_some_and(|p| (p.uid() == me && p.mode() & 0o022 == 0) || p.mode() & 0o1000 != 0);
     no_acl
+        && parent_safe
         && meta.is_dir()
         && meta.uid() == me
         && meta.mode() & 0o7777 == 0o700
@@ -474,6 +522,8 @@ pub fn hold_update_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
     if std::env::var_os(UPDATE_HOLDS_LOCK).is_some_and(|v| v == "1") {
         return Ok(None);
     }
+    // A first install makes the folder
+    std::fs::create_dir_all(home).map_err(|e| format!("Cannot create {} ({e})", home.display()))?;
     let path = home.join(UPDATE_LOCK);
     let lock = std::fs::OpenOptions::new()
         .create(true)
