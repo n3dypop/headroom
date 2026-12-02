@@ -699,12 +699,14 @@ fn install_from(
         )]);
     }
     let failed = format!("Couldn't install Headroom {} (see above).", show(v));
+    // Whatever came of putting it back, the sure way is the old package (docs/install.md, section 4)
+    let sure = format!(
+        "To be sure of the version that runs, run install from the package of Headroom {} you kept",
+        show(own_version())
+    );
     Err(match put_back(home, &previous, aside.as_deref()) {
-        Ok(how) => format!("{failed} {how}"),
-        Err(e) => format!(
-            "{failed} {e}. The version before is kept in {}: run its headroom install",
-            previous.display()
-        ),
+        Ok(how) => format!("{failed} {how}. {sure}"),
+        Err(e) => format!("{failed} {e}. {sure}"),
     })
 }
 
