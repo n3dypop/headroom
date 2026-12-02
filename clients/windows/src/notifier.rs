@@ -7,20 +7,21 @@
 //!   window for the earliest (only while one is planned); each is shown once in its cycle, and only up to 10 minutes late
 //!
 //! What was told is kept in notify.json beside the settings file (the cursor and the server it is for, the cycles told, the
-//! reminders, the events shown; never a token), written when it changes (off the state's lock). New settings start a fresh
-//! state (a new token for the same server keeps the reminders shown).
+//! reminders, the events shown, the notifications not shown yet; never a token), written when it changes (off the state's lock;
+//! one that failed is written again with the next read, and when the app quits). New settings start a fresh state (a new token for
+//! the same server keeps the reminders shown, the cycles told and the events shown).
 
 use crate::model::View;
 use crate::notify::{
     alert_notifications, reminder_id, reminder_plan, same_reminder, select_alerts, Opts, Planned,
-    Record, Told, NOTIFY_KEEP_MS, REMINDER_WAIT_MS,
+    Record, Told, ALERT_MAX_AGE_MINUTES, NOTIFY_KEEP_MS, REMINDER_WAIT_MS,
 };
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 /** Reminders kept at most (every one waiting, then those shown, the latest first) */
@@ -102,6 +103,9 @@ struct Kept {
     reminders: Vec<Timed>,
     #[serde(default)]
     delivered: Vec<u64>,
+    /** Notifications not shown yet (one at a time), so quitting meanwhile doesn't lose them */
+    #[serde(default)]
+    waiting: VecDeque<Notice>,
 }
 
 impl Kept {
@@ -112,8 +116,18 @@ impl Kept {
         }
     }
 
-    /** Only what could have been written here, and no more than kept */
-    fn checked(mut self) -> Kept {
+    /** Only what could have been written here, and no more than kept. Notifications that waited too long go unshown (an alert
+     * the widget would no longer tell, a reminder past REMINDER_WAIT_MS) */
+    fn checked(mut self, now: f64) -> Kept {
+        self.waiting.retain(|n| {
+            let wait = if n.alert {
+                ALERT_MAX_AGE_MINUTES * 60_000.0
+            } else {
+                REMINDER_WAIT_MS
+            };
+            n.at.is_finite() && n.at <= now && now - n.at <= wait
+        });
+        self.waiting.truncate(MAX_WAITING);
         // Numbers past what the server writes (a file edited by hand): none
         const SAFE: u64 = 9_007_199_254_740_991;
         self.cursor = self.cursor.filter(|c| *c <= SAFE);
@@ -133,19 +147,20 @@ impl Kept {
     }
 }
 
-/** A notification waiting to be shown: a limit alert's or a time reminder's */
-#[derive(Clone, Debug, PartialEq)]
+/** A notification waiting to be shown: a limit alert's or a time reminder's, and when it was queued */
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
     alert: bool,
     pub title: String,
     pub body: String,
+    #[serde(default)]
+    at: f64,
 }
 
 struct State {
     /** The settings' generation it is for: a read or a plan for other settings is not taken */
     generation: u64,
     kept: Kept,
-    waiting: VecDeque<Notice>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -153,6 +168,8 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 static CHANGES: AtomicU64 = AtomicU64::new(0);
 /** The change last written */
 static WRITTEN: Mutex<u64> = Mutex::new(0);
+/** The last write failed: the state is written again at the next chance */
+static UNSAVED: AtomicBool = AtomicBool::new(false);
 
 fn lock() -> MutexGuard<'static, Option<State>> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -165,15 +182,30 @@ fn change_of(k: &Kept) -> Change {
     Some((CHANGES.fetch_add(1, Ordering::SeqCst) + 1, k.clone()))
 }
 
-/** Writes a change (outside the state's lock), unless a newer one was written. One that fails is not tried again: the next
- * change writes everything */
+/** Writes a change (outside the state's lock), unless a newer one was written. One that fails is written again with the next
+ * use of the state (each read), or when the app quits */
 fn write_out(change: Change) {
     let Some((n, kept)) = change else { return };
     let mut last = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     if n > *last {
-        save(&kept);
+        UNSAVED.store(!save(&kept), Ordering::SeqCst);
         *last = n;
     }
+}
+
+/** The state as it is, written when the last write failed */
+fn retry_of(st: &State) -> Change {
+    if UNSAVED.load(Ordering::SeqCst) {
+        change_of(&st.kept)
+    } else {
+        None
+    }
+}
+
+/** The app is quitting: a write that failed is tried once more */
+pub fn flush() {
+    let change = lock().as_ref().and_then(retry_of);
+    write_out(change);
 }
 
 /** notify.json beside the settings file (none in the tests: they never touch the real one) */
@@ -190,18 +222,22 @@ fn load(server: &str) -> Kept {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str::<Kept>(&s).ok())
         .filter(|k| k.server == server)
-        .map_or_else(|| Kept::fresh(server), Kept::checked)
+        .map_or_else(
+            || Kept::fresh(server),
+            |k| k.checked(crate::now_ms() as f64),
+        )
 }
 
-fn save(k: &Kept) {
-    let Some(path) = path() else { return };
+/** Whether it was written (true in the tests, which write nothing) */
+fn save(k: &Kept) -> bool {
+    let Some(path) = path() else { return true };
     let write = || -> Option<()> {
         std::fs::create_dir_all(path.parent()?).ok()?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_string(k).ok()?).ok()?;
         std::fs::rename(&tmp, &path).ok()
     };
-    let _ = write();
+    write().is_some()
 }
 
 /** Changes the state: what it returns, and the change to write when it changed */
@@ -219,24 +255,30 @@ fn edit<R>(st: &mut State, f: impl FnOnce(&mut State) -> R) -> (R, Change) {
 /** The state of these settings (read from the file the first time), or None when it is another generation's. Written after, when
  * it changed */
 fn with<R>(generation: u64, server: &str, f: impl FnOnce(&mut State) -> R) -> Option<R> {
-    let (r, change) = {
+    let (r, change, left) = {
         let mut s = lock();
+        let loaded = s.is_none();
         let st = s.get_or_insert_with(|| State {
             generation,
             kept: load(server),
-            waiting: VecDeque::new(),
         });
+        // Notifications left from before the app quit are shown now
+        let left = loaded && !st.kept.waiting.is_empty();
         if st.generation != generation || st.kept.server != server {
             return None;
         }
-        edit(st, f)
+        let (r, change) = edit(st, f);
+        (r, change.or_else(|| retry_of(st)), left)
     };
     write_out(change);
+    if left {
+        crate::tray::post_notify();
+    }
     Some(r)
 }
 
 /** New settings (a server or a token): a fresh state for them, and nothing waiting from the earlier ones. A new token for the same
- * server keeps the reminders shown, so none is shown twice in its cycle */
+ * server keeps what was shown (the reminders, the cycles told, the events), so none is shown twice */
 pub fn forget(generation: u64, server: &str) {
     let change = {
         let mut s = lock();
@@ -245,50 +287,66 @@ pub fn forget(generation: u64, server: &str) {
             None => fresh_after(&load(server), server),
         };
         let change = change_of(&kept);
-        *s = Some(State {
-            generation,
-            kept,
-            waiting: VecDeque::new(),
-        });
+        *s = Some(State { generation, kept });
         change
     };
     write_out(change);
 }
 
-/** A fresh state for a server after `prev`: the reminders shown are kept when it is the same server */
+/** A fresh state for a server after `prev`: what was shown (the reminders, the cycles told, the events) is kept when it is the
+ * same server */
 fn fresh_after(prev: &Kept, server: &str) -> Kept {
+    if prev.server != server {
+        return Kept::fresh(server);
+    }
     Kept {
-        reminders: if prev.server == server {
-            prev.reminders.iter().filter(|r| r.fired).cloned().collect()
-        } else {
-            Vec::new()
-        },
+        reminders: prev.reminders.iter().filter(|r| r.fired).cloned().collect(),
+        told: prev.told.clone(),
+        delivered: prev.delivered.clone(),
         ..Kept::fresh(server)
     }
 }
 
-/** The next notification to show, if any */
+/** The next notification to show, if any (it leaves the file too) */
 pub fn next() -> Option<Notice> {
-    lock().as_mut()?.waiting.pop_front()
+    let (n, change) = {
+        let mut s = lock();
+        let st = s.as_mut()?;
+        edit(st, |st| st.kept.waiting.pop_front())
+    };
+    write_out(change);
+    n
 }
 
 /** A notification that couldn't be shown: first again, for when the icon is back in the tray */
 pub fn put_back(n: Notice) {
-    if let Some(st) = lock().as_mut() {
-        st.waiting.push_front(n);
-        st.waiting.truncate(MAX_WAITING);
-    }
+    let change = {
+        let mut s = lock();
+        let Some(st) = s.as_mut() else { return };
+        edit(st, |st| {
+            st.kept.waiting.push_front(n);
+            st.kept.waiting.truncate(MAX_WAITING);
+        })
+        .1
+    };
+    write_out(change);
 }
 
 /** A switch turned off: what of its kind still waits isn't shown either */
 fn keep_waiting(st: &mut State, alerts: bool, reminders: bool) {
-    st.waiting
+    st.kept
+        .waiting
         .retain(|n| if n.alert { alerts } else { reminders });
 }
 
 fn show(st: &mut State, alert: bool, title: String, body: String) {
-    if st.waiting.len() < MAX_WAITING {
-        st.waiting.push_back(Notice { alert, title, body });
+    if st.kept.waiting.len() < MAX_WAITING {
+        st.kept.waiting.push_back(Notice {
+            alert,
+            title,
+            body,
+            at: crate::now_ms() as f64,
+        });
     }
 }
 
@@ -300,16 +358,9 @@ fn run_mark() -> String {
     format!("{:08x}", h.finish() as u32)
 }
 
-/** Right after a view read that worked (the reader's thread): the new events read and told. `alerts` and `reminders` are the
- * switches as they were for the read */
-pub fn after_read(
-    generation: u64,
-    server: &str,
-    token: &str,
-    view: &View,
-    alerts: bool,
-    reminders: bool,
-) {
+/** Right after a view read that worked (the reader's thread): the new events read and told. `alerts` is the switch as it was for
+ * the read */
+pub fn after_read(generation: u64, server: &str, token: &str, view: &View, alerts: bool) {
     // Off: the cursor is forgotten, so turning them on again starts from then (old events are not told)
     let Some(cursor) = with(generation, server, |st| {
         if !alerts {
@@ -331,6 +382,13 @@ pub fn after_read(
     };
     let now = crate::now_ms() as f64;
     let tz = TimeZone::system();
+    // The switches as they are now (changed during the read: a warning is chosen by the time reminders' switch it will meet; read
+    // before the state's lock, never inside it)
+    let prefs = crate::prefs();
+    if !prefs.notify_alerts {
+        return;
+    }
+    let reminders = prefs.notify_reminders;
     let told = with(generation, server, |st| {
         take_events(st, cursor, &events, view, now, &tz, reminders)
     });
@@ -484,16 +542,28 @@ fn plan_from(job: crate::NotifyJob) {
                 (None, true) => None,
                 (_, false) => Some(Vec::new()),
             };
-            reconcile(st, plan.as_deref(), now, job.reminders, &generation)
+            // A provider whose account switched since a reset reminder was planned: that reminder was for the other account
+            let switched = |r: &Timed| {
+                let current = job.view.as_ref().and_then(|v| v.boundary(&r.provider));
+                matches!((r.boundary.as_deref(), current), (Some(a), Some(b)) if a != b)
+            };
+            reconcile(
+                st,
+                plan.as_deref(),
+                now,
+                job.reminders,
+                &generation,
+                &switched,
+            )
         })
     } else {
         // Not live: nothing is planned or shown, and what was read is not followed any more
         let (planned, change) = match lock().as_mut() {
             Some(st) => {
-                st.waiting.clear();
                 let (r, change) = edit(st, |st| {
+                    st.kept.waiting.clear();
                     st.kept.cursor = None;
-                    reconcile(st, Some(&[]), now, false, &generation)
+                    reconcile(st, Some(&[]), now, false, &generation, &|_| false)
                 });
                 (Some(r), change)
             }
@@ -520,6 +590,7 @@ fn reconcile(
     now: f64,
     on: bool,
     generation: &str,
+    switched: &dyn Fn(&Timed) -> bool,
 ) -> (Option<f64>, bool) {
     let prev = std::mem::take(&mut st.kept.reminders);
     let mut used = vec![false; prev.len()];
@@ -567,8 +638,8 @@ fn reconcile(
         } else if plan.is_none() {
             true
         } else {
-            // A run-out reminder no longer planned is not shown (the forecast eased)
-            r.kind == "back" && due
+            // A run-out reminder no longer planned is not shown (the forecast eased), nor another account's reset
+            r.kind == "back" && due && !switched(&r)
         };
         if keep {
             out.push(r);
@@ -610,7 +681,6 @@ mod tests {
         State {
             generation: 1,
             kept: Kept::fresh("https://a.example"),
-            waiting: VecDeque::new(),
         }
     }
 
@@ -620,10 +690,10 @@ mod tests {
         show(&mut st, true, "a".into(), "alert".into());
         show(&mut st, false, "r".into(), "reminder".into());
         keep_waiting(&mut st, true, false);
-        assert_eq!(st.waiting.len(), 1);
-        assert!(st.waiting[0].alert);
+        assert_eq!(st.kept.waiting.len(), 1);
+        assert!(st.kept.waiting[0].alert);
         keep_waiting(&mut st, false, true);
-        assert!(st.waiting.is_empty());
+        assert!(st.kept.waiting.is_empty());
     }
 
     #[test]
@@ -634,11 +704,25 @@ mod tests {
             "reminders": [{ "id": "x", "kind": "other", "provider": "claude", "window_id": "five_hour", "cycle": 1, "fire_at": 1 }]
         }))
         .unwrap();
-        let k = k.checked();
+        let k = k.checked(NOW);
         assert_eq!(
             (k.cursor, k.delivered, k.reminders.len()),
             (None, vec![3], 0)
         );
+        // Notifications not shown before the app quit: shown after, unless they waited too long
+        let k: Kept = serde_json::from_value(json!({
+            "server": "https://a.example",
+            "waiting": [
+                { "alert": true, "title": "a", "body": "recent alert", "at": NOW - 60.0 * MIN },
+                { "alert": true, "title": "a", "body": "old alert", "at": NOW - 13.0 * 60.0 * MIN },
+                { "alert": false, "title": "r", "body": "recent reminder", "at": NOW - 5.0 * MIN },
+                { "alert": false, "title": "r", "body": "late reminder", "at": NOW - 11.0 * MIN },
+                { "alert": true, "title": "a", "body": "no time" }
+            ]
+        }))
+        .unwrap();
+        let bodies: Vec<String> = k.checked(NOW).waiting.into_iter().map(|n| n.body).collect();
+        assert_eq!(bodies, ["recent alert", "recent reminder"]);
         // Not numbers where numbers go: the file isn't taken (a fresh state), never a panic
         assert!(serde_json::from_value::<Kept>(json!({ "cursor": -1 })).is_err());
         assert!(serde_json::from_value::<Kept>(json!({ "cursor": 1.5 })).is_err());
@@ -652,7 +736,7 @@ mod tests {
         on: bool,
         generation: &str,
     ) -> (Option<f64>, bool) {
-        reconcile(st, Some(plan), now, on, generation)
+        reconcile(st, Some(plan), now, on, generation, &|_| false)
     }
 
     #[test]
@@ -665,11 +749,11 @@ mod tests {
         // Started again just after the reset, before the first read: the reset one is shown with its words; the run-out one,
         // 35 minutes late, goes without being shown
         let later = reset + 5.0 * MIN;
-        let (next, shown) = reconcile(&mut st, None, later, true, "g");
+        let (next, shown) = reconcile(&mut st, None, later, true, "g", &|_| false);
         assert!(shown);
         assert_eq!(next, None);
-        assert_eq!(st.waiting.len(), 1);
-        assert!(st.waiting[0].body.starts_with("back") && !st.waiting[0].alert);
+        assert_eq!(st.kept.waiting.len(), 1);
+        assert!(st.kept.waiting[0].body.starts_with("back") && !st.kept.waiting[0].alert);
         assert_eq!(st.kept.reminders.len(), 1, "only the one shown is kept");
         // Started more than 10 minutes after it: not shown, and not counted as shown
         let mut st = state();
@@ -680,9 +764,9 @@ mod tests {
             true,
             "g",
         );
-        let (next, shown) = reconcile(&mut st, None, reset + 11.0 * MIN, true, "g");
+        let (next, shown) = reconcile(&mut st, None, reset + 11.0 * MIN, true, "g", &|_| false);
         assert_eq!((next, shown), (None, false));
-        assert!(st.kept.reminders.is_empty() && st.waiting.is_empty());
+        assert!(st.kept.reminders.is_empty() && st.kept.waiting.is_empty());
         // Before either is due, both stay as they were
         let mut st = state();
         rec(
@@ -693,11 +777,11 @@ mod tests {
             "g",
         );
         let id = st.kept.reminders[0].id.clone();
-        let (next, shown) = reconcile(&mut st, None, NOW + MIN, true, "g");
+        let (next, shown) = reconcile(&mut st, None, NOW + MIN, true, "g", &|_| false);
         assert_eq!((next, shown), (Some(reset), false));
         assert_eq!(st.kept.reminders[0].id, id);
         // Reminders off: dropped even then
-        let (next, _) = reconcile(&mut st, None, NOW + MIN, false, "g");
+        let (next, _) = reconcile(&mut st, None, NOW + MIN, false, "g", &|_| false);
         assert_eq!(next, None);
         assert!(st.kept.reminders.is_empty());
     }
@@ -716,7 +800,7 @@ mod tests {
         // At its time the forecast eased: it goes
         let (next, shown) = rec(&mut st, &[], at + 500.0, true, "g");
         assert_eq!((next, shown), (None, false));
-        assert!(st.kept.reminders.is_empty() && st.waiting.is_empty());
+        assert!(st.kept.reminders.is_empty() && st.kept.waiting.is_empty());
     }
 
     #[test]
@@ -741,6 +825,18 @@ mod tests {
             "g",
         );
         assert!(!shown, "not shown twice in its cycle");
+        // What was told and shown stays too
+        st.kept.delivered = vec![4, 5];
+        st.kept.told.limits.push(crate::notify::Mark {
+            list: "limits".into(),
+            key: "claude.five_hour".into(),
+            at: NOW,
+            event_at: None,
+            boundary: None,
+            until: Some(NOW + 60.0 * MIN),
+        });
+        let kept = fresh_after(&st.kept, "https://a.example");
+        assert_eq!((kept.delivered.len(), kept.told.limits.len()), (2, 1));
         // Another server: nothing kept
         assert!(fresh_after(&st.kept, "https://b.example")
             .reminders
@@ -790,7 +886,7 @@ mod tests {
         let at = NOW + 20.0 * MIN;
         let (next, shown) = rec(&mut st, std::slice::from_ref(&moved), at, true, "x");
         assert_eq!((next, shown), (None, true));
-        assert_eq!(st.waiting.len(), 1);
+        assert_eq!(st.kept.waiting.len(), 1);
         let again = planned("runout", "five_hour", cycle, at + 5.0 * MIN);
         let (next, shown) = rec(&mut st, &[again], at + MIN, true, "x");
         assert_eq!((next, shown), (None, false));
@@ -809,10 +905,19 @@ mod tests {
             true,
             "g",
         );
+        // Another account's (the provider switched since): not shown
+        let mut other = State {
+            kept: st.kept.clone(),
+            ..state()
+        };
+        let (_, shown) = reconcile(&mut other, Some(&[]), reset + 500.0, true, "g", &|r| {
+            r.boundary.as_deref() != Some("#1")
+        });
+        assert!(!shown && other.kept.waiting.is_empty());
         // At the reset the view no longer plans it (the limit has reset): it is shown now
         let (next, shown) = rec(&mut st, &[], reset + 500.0, true, "g");
         assert_eq!((next, shown), (None, true));
-        assert!(st.waiting[0].body.starts_with("back"));
+        assert!(st.kept.waiting[0].body.starts_with("back"));
         // Long past its time (the PC slept), one no longer planned isn't shown late
         let mut st = state();
         rec(
@@ -885,7 +990,7 @@ mod tests {
         let read = events(json!([signed_out(3)]), 3);
         assert!(!take_events(&mut st, None, &read, &view(), NOW, &tz, true));
         assert_eq!(st.kept.cursor, Some(3));
-        assert!(st.waiting.is_empty());
+        assert!(st.kept.waiting.is_empty());
         // Then what is new is told once
         let read = events(json!([signed_out(3), signed_out(4)]), 4);
         assert!(take_events(
@@ -898,7 +1003,7 @@ mod tests {
             true
         ));
         assert_eq!(st.kept.cursor, Some(4));
-        assert_eq!(st.waiting.len(), 1);
+        assert_eq!(st.kept.waiting.len(), 1);
         assert_eq!(st.kept.delivered, vec![4]);
         assert!(!take_events(
             &mut st,
@@ -913,7 +1018,7 @@ mod tests {
             !take_events(&mut st, Some(3), &read, &view(), NOW, &tz, true),
             "a cursor that moved"
         );
-        assert_eq!(st.waiting.len(), 1);
+        assert_eq!(st.kept.waiting.len(), 1);
     }
 
     #[test]
@@ -961,6 +1066,6 @@ mod tests {
         ));
         assert_eq!(st.kept.cursor, Some(11), "read again from before the reset");
         assert_eq!(st.kept.delivered, vec![13]);
-        assert_eq!(st.waiting.len(), 1);
+        assert_eq!(st.kept.waiting.len(), 1);
     }
 }

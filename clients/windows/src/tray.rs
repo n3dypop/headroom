@@ -259,6 +259,10 @@ fn pump() {
     set_balloon(true);
     if unsafe { Shell_NotifyIconW(NIM_MODIFY, &d) }.as_bool() {
         unsafe { SetTimer(Some(hwnd), T_BALLOON, BALLOON_MAX_MS, None) };
+        // The update notice is told once Windows took it
+        if is_update {
+            crate::update::shown();
+        }
     } else {
         set_balloon(false);
         match note {

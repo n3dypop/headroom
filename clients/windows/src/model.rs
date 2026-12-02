@@ -588,6 +588,11 @@ pub(crate) fn held_by_weekly(w: &Window, p: Option<&Provider>, now: f64) -> Opti
     if reset.is_finite() && reset <= now {
         return None;
     }
+    // Used up on its own until after the weekly limit resets (or until a time not known): its own reset is the one that counts
+    let own = parse_time(w.resets_at.as_deref());
+    if w.used_percent >= 100.0 && (own.is_nan() || (own > now && (reset.is_nan() || own > reset))) {
+        return None;
+    }
     Some(Window {
         used_percent: 100.0,
         resets_at: weekly.resets_at.clone(),

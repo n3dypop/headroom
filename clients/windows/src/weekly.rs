@@ -53,6 +53,10 @@ pub fn shown(on: bool) {
 
 /** Reads when the schedule allows it and no read is under way. Live mode only */
 pub fn want(hwnd: HWND, view: &Arc<View>) {
+    // Not for the values saved before the start: the series are read for a view read
+    if crate::showing_cache() {
+        return;
+    }
     let Some((generation, url, settings)) = crate::live_job() else {
         return;
     };

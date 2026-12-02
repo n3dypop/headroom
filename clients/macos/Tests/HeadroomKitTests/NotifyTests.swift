@@ -216,6 +216,11 @@ final class NotifyTests: XCTestCase {
         // Read right after its reset (the plan no longer has it): kept, and shown once
         s.plan([], now: reset + 5_000, gen: generationMark(3))
         XCTAssertEqual(s.fireDue(now: reset + 5_000).map(\.body), ["↻ Reset · usable again"])
+        // Another account's (the provider switched since): not shown
+        var other = NotifyState(key: "k")
+        other.plan([back], now: reset - 60_000, gen: generationMark(3))
+        other.plan([], now: reset + 5_000, gen: generationMark(3), switched: { $0.boundary == "#0" })
+        XCTAssertEqual(other.fireDue(now: reset + 5_000), [])
         // Past REMINDER_WAIT_MS it goes unshown
         var late = NotifyState(key: "k")
         late.plan([back], now: reset - 60_000, gen: generationMark(3))

@@ -217,6 +217,11 @@ pub fn snapshot() -> Snapshot {
 }
 
 /** In live mode: the settings' generation, the server and the settings (to take the token from, off the window's thread) */
+/** The values shown are the ones saved before the app started (no read has worked yet) */
+pub fn showing_cache() -> bool {
+    inner().cached_at.is_some()
+}
+
 pub fn live_job() -> Option<(u64, String, Settings)> {
     let i = inner();
     (mode_of(&i) == Mode::Live).then(|| (i.generation, i.settings.url.clone(), i.settings.clone()))
@@ -240,7 +245,12 @@ pub fn notify_job() -> NotifyJob {
         live,
         generation: i.generation,
         server: i.settings.url.clone(),
-        view: if live { i.view.clone() } else { None },
+        // The values saved before the app started are not a view read: nothing is planned from them until a read
+        view: if live && i.cached_at.is_none() {
+            i.view.clone()
+        } else {
+            None
+        },
         alerts: i.settings.prefs.notify_alerts,
         reminders: i.settings.prefs.notify_reminders,
     }
@@ -518,6 +528,7 @@ fn apply_remove(i: &mut Inner, keep: &impl Keep) -> Result<Removed, String> {
 pub fn quit() {
     // A watcher (started at sign-in) doesn't start it again, also when this copy was started by hand while it waited
     keep::quit();
+    notifier::flush();
     tray::remove();
     unsafe { PostQuitMessage(0) };
 }
@@ -588,11 +599,10 @@ fn reader(rx: mpsc::Receiver<()>) {
                     i.settings.url.clone(),
                     server::read_token(&i.settings),
                     i.settings.prefs.notify_alerts,
-                    i.settings.prefs.notify_reminders,
                 )
             })
         };
-        if let Some((generation, url, token, alerts, reminders)) = job {
+        if let Some((generation, url, token, alerts)) = job {
             let result = token
                 .as_deref()
                 .ok_or(ReadError::NotSetUp)
@@ -622,7 +632,7 @@ fn reader(rx: mpsc::Receiver<()>) {
                 if let (true, Some(body)) = (taken, body.as_ref()) {
                     save_cache(generation, &url, body, view.data_version);
                 }
-                notifier::after_read(generation, &url, token, &view, alerts, reminders);
+                notifier::after_read(generation, &url, token, &view, alerts);
             }
         }
         let wait = {

@@ -147,6 +147,20 @@ test("Staleness and reset (estimated) are recomputed at draw time; after a reset
   assert.equal(reset.status_text, "Reset (estimated) · Recent: no data");
 });
 
+test("A 5-hour limit used up on its own until after the weekly one resets keeps its own reset", () => {
+  const five = { id: "five_hour", label: "5h", scope: null, used_percent: 100, recent_consumed_percent: null, recent_quality: "unknown",
+    confidence: "high", fetched_at: "2026-11-16T12:59:00.000Z", resets_at: new Date(NOW.getTime() + 3 * 3_600_000).toISOString(), rate_pace: 0 };
+  const weekly = { ...five, id: "seven_day", label: "7d", resets_at: new Date(NOW.getTime() + 3_600_000).toISOString() };
+  const p = { main_window_ids: ["five_hour", "seven_day"], windows: { five_hour: five, seven_day: weekly } };
+  const own = lib.atDisplayTime(five, NOW, p);
+  assert.deepEqual([own.resets_at, own.held_by_weekly ?? false], [five.resets_at, false]);
+  // Its reset unknown: not given the weekly one's either
+  assert.equal(lib.atDisplayTime({ ...five, resets_at: null }, NOW, p).resets_at, null);
+  // It resets first: held until the weekly one resets
+  const sooner = { ...five, resets_at: new Date(NOW.getTime() + 1_800_000).toISOString() };
+  assert.equal(lib.atDisplayTime(sooner, NOW, p).resets_at, weekly.resets_at);
+});
+
 test("A used-up weekly limit holds the 5-hour one: shown used up, resetting when the weekly one does", () => {
   const five = { id: "five_hour", label: "5h", scope: null, used_percent: 0, recent_consumed_percent: null, recent_quality: "unknown",
     confidence: "high", fetched_at: "2026-11-16T12:59:00.000Z", resets_at: null, rate_pace: 0 };
@@ -2559,6 +2573,10 @@ test("Time reminders: one at the latest reset of a provider at its limit, one 15
   assert.equal(both.length, 1);
   assert.equal(both[0].window_id, "seven_day");
   assert.equal(both[0].fire_at, Date.parse(view.codex.windows.seven_day.resets_at));
+  // The weekly limit resets first, the 5-hour one (used up on its own) later: not usable again until the later one
+  view.codex.windows.seven_day.resets_at = new Date(now.getTime() + 60 * 60_000).toISOString();
+  const later = plain(lib.reminderPlan(view, now));
+  assert.deepEqual(later.map((x: any) => [x.kind, x.window_id, x.fire_at]), [["back", "five_hour", now.getTime() + 120 * 60_000]]);
   // Demo "runs out": Claude 5h runs out in about an hour, Codex weekly in about a day
   const runout = plain(lib.reminderPlan(plain(lib.demoResult("runout", now).view), now));
   assert.deepEqual(runout.map((x: any) => [x.kind, x.provider, x.window_id]), [["runout", "codex", "seven_day"], ["runout", "claude", "five_hour"]]);
@@ -2627,6 +2645,15 @@ test("Alerts: a limit that runs out rings at most three times per cycle (warning
   const warn = lib.selectAlerts(batch, null, NOTE_NOW, { told, times: false });
   assert.deepEqual(titles(warn), [`claude 5h ${S.runout} ~29 min left at this pace`], "counted from now (created a minute ago)");
   assert.deepEqual(titles(lib.selectAlerts([ev(4, "threshold", { threshold: 95 })], null, NOTE_NOW, { told: warn.told, times: false })), [], "once per cycle");
+  // The view shows the 5-hour limit held by a used-up weekly one: none of it is left, so "5% left" isn't told
+  const heldView = plain(lib.demoResult("reset", NOTE_NOW).view);
+  heldView.claude.windows.five_hour = { ...heldView.claude.windows.five_hour, used_percent: 95, resets_at: "2026-11-19T15:00:00.000Z" };
+  heldView.claude.windows.seven_day = { ...heldView.claude.windows.seven_day, used_percent: 100,
+    resets_at: new Date(NOTE_NOW.getTime() + 2 * 86_400_000).toISOString() };
+  assert.deepEqual(titles(lib.selectAlerts([ev(4, "threshold", { threshold: 95 })], heldView, NOTE_NOW, { told, times: false })), []);
+  heldView.claude.windows.seven_day.used_percent = 90;
+  assert.equal(titles(lib.selectAlerts([ev(4, "threshold", { threshold: 95 })], heldView, NOTE_NOW, { told, times: false })).length, 1,
+    "told while the weekly limit has room");
   // Time reminders on: their run-out reminder rings on time, so the events' warnings are not told
   assert.deepEqual(titles(lib.selectAlerts(batch, null, NOTE_NOW, { told, times: true })), []);
   // Limit reached, then the reset of that cycle

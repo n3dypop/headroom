@@ -401,6 +401,11 @@ public func selectAlerts(_ events: [Event], _ view: View?, _ now: Double, _ tz: 
         guard let v = viewFor(e), let name = e.provider else { return nil }
         return v.provider(name)
     }
+    /** A 5-hour limit the view shows held by a used-up weekly one: none of it is left, whatever the event saw before */
+    func heldNow(_ e: Event) -> Bool {
+        guard let p = providerOf(e), let id = e.windowId, let w = p.window(id) else { return false }
+        return heldByWeekly(w, p, now) != nil
+    }
     func stillFull(_ e: Event) -> Bool {
         guard let p = providerOf(e) else { return false }
         return p.mainWindowIds.contains { id in
@@ -462,7 +467,7 @@ public func selectAlerts(_ events: [Event], _ view: View?, _ now: Double, _ tz: 
             }
             push(e, "\(eventPhrase(e)) · usable again")
         } else if soonWarning || (e.kind == "threshold" && e.threshold == 95) {
-            if opts.times || !overall || e.provider == nil || has(warned, e) || limitInBatch(e) || has(limits, e) { continue }
+            if opts.times || !overall || e.provider == nil || has(warned, e) || limitInBatch(e) || has(limits, e) || heldNow(e) { continue }
             var text = eventPhrase(e) + back
             if e.kind == "soon" {
                 // The run-out time: the view's forecast now if it has the limit (a forecast that lasts drops the warning), otherwise at
@@ -607,8 +612,10 @@ public struct NotifyState: Equatable {
     }
 
     /** Takes a new plan: a reminder still planned keeps its identifier (its time follows the plan), one fired is never planned again in
-     * its cycle, one no longer planned goes (a fired one is kept as a record). One for another account is a reminder of its own */
-    public mutating func plan(_ plan: [PlannedReminder], now: Double, gen: String, op: () -> String = randomMark) {
+     * its cycle, one no longer planned goes (a fired one is kept as a record). One for another account is a reminder of its own.
+     * `switched`: whether a reminder's provider has switched accounts since it was planned (its reset is then the other account's) */
+    public mutating func plan(_ plan: [PlannedReminder], now: Double, gen: String, op: () -> String = randomMark,
+                              switched: (ReminderRecord) -> Bool = { _ in false }) {
         var used = Set<Int>()
         var out: [ReminderRecord] = []
         for item in plan {
@@ -637,8 +644,9 @@ public struct NotifyState: Equatable {
         }
         for (i, r) in reminders.enumerated() where !used.contains(i) {
             // One fired stays as a record; a reset reminder due within the last REMINDER_WAIT_MS stays to be shown (it leaves the plan at
-            // its own time); a run-out reminder the plan dropped goes (its forecast eased)
-            if r.fired ? r.fireAt > now - NOTIFY_KEEP_MS : r.kind == "back" && r.fireAt <= now && now - r.fireAt <= REMINDER_WAIT_MS {
+            // its own time), unless it was another account's; a run-out reminder the plan dropped goes (its forecast eased)
+            if r.fired ? r.fireAt > now - NOTIFY_KEEP_MS
+                : r.kind == "back" && r.fireAt <= now && now - r.fireAt <= REMINDER_WAIT_MS && !switched(r) {
                 out.append(r)
             }
         }

@@ -30,6 +30,8 @@ final class Notifier: NSObject {
     /** The file is written here, in order */
     private let writing = DispatchQueue(label: "Headroom notify state")
     private var written: JSON?
+    /** The last write failed (used on the writing queue) */
+    private var unsaved = false
     /** Set only while a reminder is planned */
     private var timer: DispatchSourceTimer?
     private var timerAt: Double?
@@ -150,7 +152,13 @@ final class Notifier: NSObject {
             return
         }
         let plan = now.view.map { reminderPlan($0, t, TimeZone.current) }
-        if let plan { state.plan(plan, now: t, gen: generationMark(now.generation)) }
+        if let plan, let view = now.view {
+            // A provider whose account switched since a reset reminder was planned: that reminder was for the other account
+            state.plan(plan, now: t, gen: generationMark(now.generation), switched: { r in
+                guard let was = r.boundary, let current = view.boundary(r.provider) else { return false }
+                return was != current
+            })
+        }
         guard decided else {
             // Held until the system answers (then this runs again)
             state.prune(now: t)
@@ -212,21 +220,36 @@ final class Notifier: NSObject {
         save()
     }
 
-    /** Writes the state when it changed (off the main thread, in order) */
+    /** Writes the state when it changed (off the main thread, in order). One that fails is written again with the next save (each
+     * read), and when the app quits */
     private func save() {
         let json = state.json
         if json == written { return }
         written = json
         guard let url = Self.fileURL, let data = try? JSONSerialization.data(withJSONObject: json.foundation, options: [.sortedKeys]) else { return }
-        writing.async {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+        writing.async { [self] in
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+                unsaved = false
+            } catch {
+                unsaved = true
+                // Not written after all: the next save writes it
+                DispatchQueue.main.async { [self] in
+                    if written == json { written = nil }
+                }
+            }
         }
     }
 
-    /** Waits for the writes asked for so far (before quitting) */
+    /** Waits for the writes asked for so far (before quitting); one that failed is tried once more */
     func finishSaving() {
-        writing.sync {}
+        guard Self.available else { return }
+        if writing.sync(execute: { unsaved }) {
+            written = nil
+            save()
+            writing.sync {}
+        }
     }
 
     // MARK: The system's notifications

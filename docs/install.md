@@ -554,8 +554,8 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      `Headroom` value in your user's Run key, removed when you turn it off). Started that way, it is kept running: if it ends
      abnormally (a crash, or ended from Task Manager) it starts again after a short wait, at most 5 times in 30 minutes. **Quit
      Headroom** ends it for the session. **Check for new versions** is off unless you turn it on: then Headroom asks GitHub once a
-     day which release is the newest (the request carries nothing about you, your server or your token), tells you once when a
-     newer one is out, and puts **Update to vX.Y.Z…** at the top of the tray menu, which opens that release's page. What it knows is
+     day which release is the newest (also right after you turn it on, unless it asked less than an hour before; the request
+     carries nothing about you, your server or your token), tells you once when a newer one is out, and puts **Update to vX.Y.Z…** at the top of the tray menu, which opens that release's page. What it knows is
      kept in `update.json` beside the settings.
    - **The last values:** Headroom keeps the last view it read in `view-cache.json` beside its settings (the server's address, when
      it was saved and the view as the server sent it; never the token). At the next start it shows those values at once, for the

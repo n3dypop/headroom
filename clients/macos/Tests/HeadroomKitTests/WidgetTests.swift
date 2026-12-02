@@ -366,6 +366,14 @@ extension WidgetTests {
         newer.take(.success(sanitizeView(body)), now: Int64(now + minute), mono: 2, body: body)
         let next = try XCTUnwrap(WidgetSnapshot.of(newer, series: [], previous: shown))
         XCTAssertTrue(next.change(from: shown, now: now + minute) == (true, false))
+        // A provider stopped (its access denied): at once
+        var stopped = live
+        var parts = try XCTUnwrap(demoBody(now + minute).object)
+        var claude = try XCTUnwrap(parts["claude"]?.object)
+        claude["error_code"] = .string("access_denied")
+        parts["claude"] = .object(claude)
+        stopped.take(.success(sanitizeView(.object(parts))), now: Int64(now + minute), mono: 2, body: .object(parts))
+        XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(stopped, series: [], previous: shown)).change(from: shown, now: now + minute) == (true, true))
         var failed = live
         failed.error = ReadError.network.text
         XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(failed, series: [], previous: shown)).change(from: shown, now: now) == (true, true))
