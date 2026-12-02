@@ -1830,6 +1830,13 @@ impl GeminiProvider {
     }
 
     fn fetch_usage(&mut self, now: i64, bin: &Path) {
+        // Asked before the last checks below (the first time it waits on `reg query`), so nothing comes between them and the launch
+        let offline_known = self
+            .state
+            .cli_version
+            .as_deref()
+            .is_some_and(|v| OFFLINE_FORM_VERSIONS.contains(&v))
+            && self.verified_os();
         let before = self.state.last_attempt_ms;
         self.state.last_attempt_ms = now;
         // Save "in flight" before launching. If it can't be saved, don't launch
@@ -1870,12 +1877,6 @@ impl GeminiProvider {
         self.run = Some(super::Run::Unknown);
         let query_before = self.state.last_query_ms;
         self.state.last_query_ms = now;
-        let offline_known = self
-            .state
-            .cli_version
-            .as_deref()
-            .is_some_and(|v| OFFLINE_FORM_VERSIONS.contains(&v))
-            && self.verified_os();
         let raw = self.cli.usage(bin, &cwd, offline_known);
         // The run said it used nothing: a panel that can't be read whole is an ordinary failure
         let result = raw.and_then(|data| parse_usage(&data));
