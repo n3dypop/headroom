@@ -1006,7 +1006,8 @@ mod tests {
         assert!(private_and_empty(&a.path));
         std::fs::write(a.path.join("x"), b"x").unwrap();
         assert!(!private_and_empty(&a.path), "not empty");
-        #[cfg(unix)]
+        // The mode is checked on macOS only (the agent isn't built for other Unix systems)
+        #[cfg(target_os = "macos")]
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&b.path, std::fs::Permissions::from_mode(0o770)).unwrap();
