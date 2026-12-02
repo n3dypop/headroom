@@ -36,6 +36,27 @@ Tokens are sent only in the `Authorization` header, never in URLs.
 
 The committed `wrangler.toml` holds placeholders only. Keep your real values in a local copy named `wrangler.prod.toml`, which is git-ignored, and pass `-c wrangler.prod.toml` to every production command. The real values are the database ID and your `workers.dev` host, which contains your account subdomain.
 
+**Quick setup.** One command does steps 1 to 7 below. Sign in to Cloudflare first (a browser opens), then run it from the repository's root, naming each device by the role of its token: `--read` for the iPhone and the desktop clients, `--write` for each PC that runs the agent (see step 5 about the names):
+
+```bash
+npx wrangler login
+node packages/worker/scripts/server.ts setup --read iphone --write win-desktop,macbook
+```
+
+It creates the database (or uses the one named `headroom` that is already there), writes `packages/worker/wrangler.prod.toml`, creates the tables, deploys the Worker, sets `ALLOWED_HOST` to the host it got and deploys again, creates the tokens and stores their list as the `TOKENS` secret, then checks the server (401 without a token, 404 elsewhere, and the read token let in). Each token is printed once, at the end: give it to that device only. The token list (names, roles and the tokens' SHA-256, never the tokens) is kept in `packages/worker/tokens.local.json`, also git-ignored. If a step fails, fix what it says and run the same command again: it goes on from where it stopped.
+
+Later, to add or revoke a device, or to see the list:
+
+```bash
+node packages/worker/scripts/server.ts tokens add read win-desktop-view
+node packages/worker/scripts/server.ts tokens revoke old-phone
+node packages/worker/scripts/server.ts tokens list
+```
+
+For a server set up by hand, `tokens` needs the `TOKENS` array you stored: save it as a file and run `tokens import <file>` once (the script never overwrites a `TOKENS` secret it doesn't know, since that would end every device's token). `check` runs the checks again.
+
+**By hand**, the same steps:
+
 1. **Create the database.**
 
    ```bash
@@ -443,13 +464,13 @@ If the widget can't schedule notifications on your iPhone, use a Shortcuts autom
   2. Run `install` from the new package; it stops the running agent, replaces the binaries and starts the agent again.
   3. If `install` fails, run `install` from the old package to restore it. Before going back to an earlier version with Gemini turned on: unless `headroom collect --provider gemini --same-account` (or `--accept-account`) succeeded on the newer version since its last change of limits, set `[gemini] enabled = false` first (a doubt the newer version keeps after the clock changes isn't shown by `headroom status`, and an earlier version doesn't read it).
 - **Agent removal:** `headroom uninstall` stops the agent and removes the login entry. Then delete `~/.headroom` if you no longer need it, and run `headroom credentials clear` first if you want the token removed from the credential store.
-- **Server:** pull the new source, then:
+- **Server:** pull the new source, then run `node packages/worker/scripts/server.ts upgrade` from the repository's root. It applies the new migrations and deploys the Worker in the order below, then checks the server. By hand:
   1. Apply new migrations with `npx wrangler d1 migrations apply headroom --remote -c wrangler.prod.toml`.
   2. Deploy with `npx wrangler deploy -c wrangler.prod.toml`.
 
   A server and agents of different protocols refuse each other (426): an older agent stops sending and fetching until it is updated, and a newer agent facing an older server waits and checks again hourly. Update the server first, then every PC.
 
-  Apply migrations before deploying. **Exception:** a migration that only drops a table is applied **after** deploying that Worker; its header comment says so.
+  Apply migrations before deploying. **Exception:** a migration that only drops a table is applied **after** deploying that Worker; its header comment says so (with the line `-- headroom: after-deploy`, which `upgrade` follows; it refuses when such a migration and one to apply before the deploy are both new, so do those by hand).
 - **Planned stop** (when a release or a migration's header asks for it, so nothing an older Worker accepted is sent again):
   1. On every PC: stop the agent with the installed version (`headroom stop`). Then, with the `headroom` of the **new, extracted package** (not installed yet; the old version has no such command), run `headroom discard-queue` and check that `headroom status` shows `Push: 0 unsent observations`. A PC that is asleep is handled the same way before it sends again.
   2. Apply the migrations, then deploy the Worker, as above. The new Worker refuses uploads from older agents (426), so one sent before the stop and arriving late isn't saved.
@@ -499,12 +520,14 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      ```
 
      If `packages/scriptable/icons/` has the provider icons (section 3), they are built in, and so is a second set in its `alt/`.
-2. **Create a read token for the PC** (from the repository root), and add its line to `TOKENS` as in section 1, step 6 (store the
-   whole array again):
+2. **Create a read token for the PC** (from the repository root):
 
    ```powershell
-   node packages/worker/scripts/new-token.ts read win-desktop-view
+   node packages/worker/scripts/server.ts tokens add read win-desktop-view
    ```
+
+   With a token list kept by hand, use `node packages/worker/scripts/new-token.ts read win-desktop-view` instead and add its line
+   to `TOKENS` as in section 1, step 6 (store the whole array again).
 
    Use a name that doesn't identify you, and keep it apart from the PC's write token: the two are separate credentials.
 3. **Run** `headroom-desktop.exe` (from the package's folder, or `clients/windows/target/release/`). The first time, **Settings** opens: enter the Worker URL (the origin
@@ -613,8 +636,8 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
      ```
 
      A copy built with `swift build` alone has no app bundle, so it runs but can't send notifications.
-2. **Create a read token for the Mac** as in section 6, step 2 (for example `node packages/worker/scripts/new-token.ts read mac-view`),
-   and add its line to `TOKENS`.
+2. **Create a read token for the Mac** as in section 6, step 2 (for example
+   `node packages/worker/scripts/server.ts tokens add read mac-view`).
 3. **Run** it: move `Headroom.app` from the package's folder to `/Applications` (or `~/Applications`) and run
    `open /Applications/Headroom.app`. It has no Dock icon. The first time, **Settings** opens: enter the Worker URL
    and the read token, and choose **Save**. The token is kept in your login keychain (as `headroom-desktop`), for that server only.

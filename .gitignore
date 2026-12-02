@@ -12,6 +12,10 @@ fixtures/**/raw/
 # Production Worker settings (D1 database ID and the host, which contains the account subdomain).
 # The committed wrangler.toml keeps placeholders.
 packages/worker/wrangler.prod.toml
+# The devices' token list (names, roles and token hashes: the TOKENS secret), kept by scripts/server.ts
+packages/worker/tokens.local.json
+packages/worker/tokens.local.json.tmp
+packages/worker/wrangler.prod.toml.tmp
 # Local editor settings
 .claude/
 # Provider logos for the Scriptable widget (third-party trademarks) and the script built with them
