@@ -1088,8 +1088,10 @@ pub const OFFLINE_FORM_VERSIONS: &[&str] = &["1.5.22"];
 fn quota_fetch_failed(stderr: &str, code: Option<i32>) -> bool {
     const PREFIX: &str = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": ";
     // One line ending in a line break at most: no other control character (a carriage return could hide a second message)
-    let text = stderr.strip_suffix('\n').unwrap_or(stderr);
-    let text = text.strip_suffix('\r').unwrap_or(text);
+    let text = stderr
+        .strip_suffix("\r\n")
+        .or_else(|| stderr.strip_suffix('\n'))
+        .unwrap_or(stderr);
     let Some(transport) = text.strip_prefix(PREFIX) else {
         return false;
     };
@@ -3312,6 +3314,11 @@ mod tests {
         ));
         // A carriage return in the middle, or a dial error that isn't the request's own failure: not that form
         let hidden = offline.replace("connectex", "x\rpanic: y");
+        let lone_cr = offline.replace('\n', "\r");
+        assert!(matches!(
+            classify(out("", &lone_cr, Some(1))),
+            Err(UsageError::Stop(_))
+        ));
         let later = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": EOF after dial tcp\n";
         for stderr in [hidden.as_str(), later] {
             assert!(
