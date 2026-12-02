@@ -8,8 +8,8 @@
 //
 // Your values stay in packages/worker: wrangler.prod.toml (the account, the database ID and your workers.dev host; every wrangler
 // command acts on that account only) and tokens.local.json (each device's name, role and the SHA-256 of its token, the same list as
-// the TOKENS secret). Both are git-ignored; keep them in one place (one copy of the repository on one computer). A token is printed once, when it is made, and never written
-// anywhere: give it to that device only.
+// the TOKENS secret). Both are git-ignored; keep them in one place (one copy of the repository on one computer). A token is
+// printed once, when it is made, and never written anywhere: give it to that device only.
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
