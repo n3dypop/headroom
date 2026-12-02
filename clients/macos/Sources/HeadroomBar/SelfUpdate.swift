@@ -236,13 +236,13 @@ enum SelfUpdate {
         return posix_spawn(&pid, path, &files, &attr, argv, environ) == 0
     }
 
-    /** Started again by an update: waits for the copy before to end, so this one can take the one-per-sign-in lock. Its quitting
-     * may wait on the keychain asking the user, so for up to 10 minutes (a bound for a process number used again) */
+    /** Started again by an update: waits for the copy before to end, so this one can take the one-per-sign-in lock. However long
+     * that takes (its quitting may wait on the keychain asking the user, over a sleep of the Mac): it is looked for every 0.1 s, and
+     * its number isn't given to a new process that soon */
     static func waitForTheCopyBefore() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: AFTER_FLAG), i + 1 < args.count, let pid = pid_t(args[i + 1]), pid > 1 else { return }
-        let until = Date().addingTimeInterval(600)
-        while kill(pid, 0) == 0 && Date() < until {
+        while kill(pid, 0) == 0 {
             usleep(100_000)
         }
     }
