@@ -5,9 +5,7 @@ name: AI QA (events)
 
 on:
   pull_request:
-    types: [labeled]
-    # After verifying ANTHROPIC_API_KEY and OPENAI_API_KEY secrets, switch to:
-    # types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened, labeled, ready_for_review]
   issues:
     types: [labeled]
 
@@ -26,7 +24,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer1-pr-review.yml@6398737aed8487255f1ad704b19d07d42556c404 # v0.2.4
+    uses: n3dypop/repo-autopilot/.github/workflows/layer1-pr-review.yml@a164f38066e73e8fbe365b831dfcbb470b17fa1c # v0.2.6
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -49,7 +47,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer4-label-fix.yml@6398737aed8487255f1ad704b19d07d42556c404 # v0.2.4
+    uses: n3dypop/repo-autopilot/.github/workflows/layer4-label-fix.yml@a164f38066e73e8fbe365b831dfcbb470b17fa1c # v0.2.6
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -72,7 +70,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer5-prototype.yml@6398737aed8487255f1ad704b19d07d42556c404 # v0.2.4
+    uses: n3dypop/repo-autopilot/.github/workflows/layer5-prototype.yml@a164f38066e73e8fbe365b831dfcbb470b17fa1c # v0.2.6
     with:
       repo_tier: 'A'
       runtime: 'node'
