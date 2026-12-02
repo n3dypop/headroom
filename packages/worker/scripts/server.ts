@@ -1,14 +1,15 @@
 // Sets up, updates and checks the Headroom server (the Worker and its D1 database) on your Cloudflare account, and manages the
 // devices' tokens. Run from the repository's root after `npx wrangler login`:
 //
-//   node packages/worker/scripts/server.ts setup --read iphone --write win-desktop,macbook
+//   node packages/worker/scripts/server.ts setup --read iphone --write win-desktop,macbook [--account <ID>]
 //   node packages/worker/scripts/server.ts tokens list | add <read|write> <name> | revoke <name> | import <file>
 //   node packages/worker/scripts/server.ts upgrade
 //   node packages/worker/scripts/server.ts check
 //
-// Your values stay in packages/worker: wrangler.prod.toml (the database ID and your workers.dev host) and tokens.local.json (each
-// device's name, role and the SHA-256 of its token, the same list as the TOKENS secret). Both are git-ignored. A token is printed
-// once, when it is made, and never written anywhere: give it to that device only.
+// Your values stay in packages/worker: wrangler.prod.toml (the account, the database ID and your workers.dev host; every wrangler
+// command acts on that account only) and tokens.local.json (each device's name, role and the SHA-256 of its token, the same list as
+// the TOKENS secret). Both are git-ignored; keep them on one computer. A token is printed once, when it is made, and never written
+// anywhere: give it to that device only.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,14 +22,19 @@ import {
   Refusal,
   appliedMigrations,
   databaseId,
-  deviceArgs,
   hasSecret,
   newToken,
+  pickAccount,
   readTokenList,
   setTomlValue,
+  setupArgs,
+  setupInProgress,
   tomlValue,
   upgradePlan,
+  withAccount,
+  withSetupMark,
   withToken,
+  withoutSetupMark,
   withoutToken,
   workersHost,
 } from "./server-lib.ts";
@@ -38,7 +44,10 @@ const TEMPLATE = join(WORKER, "wrangler.toml");
 const PROD = join(WORKER, "wrangler.prod.toml");
 const TOKENS = join(WORKER, "tokens.local.json");
 const MIGRATIONS = join(WORKER, "migrations");
-const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
+
+/** The Cloudflare account every wrangler command acts on (from wrangler.prod.toml; given to wrangler as CLOUDFLARE_ACCOUNT_ID, so a
+ * sign-in to another account fails instead of acting there) */
+let account: string | undefined;
 
 /** Runs wrangler through npx in packages/worker (or `cwd`). `capture` returns its output (shown too when `show`); `input` goes to its
  * stdin (wrangler then asks nothing) */
@@ -51,6 +60,7 @@ function wrangler(args: string[], opts: { capture?: boolean; show?: boolean; inp
     shell: windows,
     encoding: "utf8",
     input: opts.input,
+    env: account ? { ...process.env, CLOUDFLARE_ACCOUNT_ID: account } : process.env,
     stdio: [opts.input !== undefined ? "pipe" : "inherit", opts.capture ? "pipe" : "inherit", "inherit"],
   });
   if (opts.capture && opts.show) process.stdout.write(r.stdout ?? "");
@@ -59,10 +69,18 @@ function wrangler(args: string[], opts: { capture?: boolean; show?: boolean; inp
   return r.stdout ?? "";
 }
 
-const prodConfig = (): string => {
+/** wrangler.prod.toml, with the account it names taken for every wrangler command */
+function prodConfig(): string {
   if (!existsSync(PROD)) throw new Refusal("packages/worker/wrangler.prod.toml is missing: run setup first");
-  return readFileSync(PROD, "utf8");
-};
+  const config = readFileSync(PROD, "utf8");
+  account = tomlValue(config, "account_id");
+  if (!account) {
+    throw new Refusal(
+      'wrangler.prod.toml doesn\'t name the Cloudflare account: add the line account_id = "<ID>" under name = "headroom" (npx wrangler whoami shows the ID of the account the server is on)',
+    );
+  }
+  return config;
+}
 const PROD_ARGS = ["-c", "wrangler.prod.toml"];
 
 /** Written whole or not at all */
@@ -87,14 +105,22 @@ function deploy(): string {
 }
 
 function readTokens(): TokenEntry[] | undefined {
-  return existsSync(TOKENS) ? readTokenList(readFileSync(TOKENS, "utf8")) : undefined;
+  return existsSync(TOKENS) ? readTokenList(readFileSync(TOKENS, "utf8"), "tokens.local.json") : undefined;
 }
 
-/** Stores the list as the TOKENS secret, then keeps it in tokens.local.json */
-function storeTokens(list: TokenEntry[]): void {
-  const json = JSON.stringify(list);
-  wrangler(["secret", "put", "TOKENS", ...PROD_ARGS], { input: json });
-  writeAtomic(TOKENS, JSON.stringify(list, null, 2) + "\n");
+const tokenFile = (list: TokenEntry[]) => JSON.stringify(list, null, 2) + "\n";
+
+/** Keeps the list in tokens.local.json, then stores it as the TOKENS secret; when that fails, the file goes back to `before`. So
+ * the file is never behind the secret: a revoke it holds is never undone by a later store */
+function storeTokens(list: TokenEntry[], before: TokenEntry[] | undefined): void {
+  writeAtomic(TOKENS, tokenFile(list));
+  try {
+    wrangler(["secret", "put", "TOKENS", ...PROD_ARGS], { input: JSON.stringify(list) });
+  } catch (e) {
+    if (before) writeAtomic(TOKENS, tokenFile(before));
+    else rmSync(TOKENS, { force: true });
+    throw e;
+  }
 }
 
 /** The checks of docs/install.md: no token gets 401, another path 404, and a read token (when one was just made) is let in: the
@@ -103,16 +129,14 @@ async function check(host: string, readToken?: string): Promise<void> {
   const get = async (path: string, token?: string) => {
     const r = await fetch(`https://${host}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, redirect: "manual" });
     const body = await r.text();
-    return r.status === 404 && token && body.includes('"no_data"') ? "200 or no_data" : String(r.status);
+    if (token && (r.status === 200 || (r.status === 404 && body.includes('"no_data"')))) return "200 or no_data";
+    return String(r.status);
   };
   const results: [string, string, string][] = [
     ["/v2/view without a token", await get("/v2/view"), "401"],
     ["another path", await get("/headroom-check"), "404"],
   ];
-  if (readToken) {
-    const got = await get("/v2/view", readToken);
-    results.push(["/v2/view with the read token", got === "200" ? "200 or no_data" : got, "200 or no_data"]);
-  }
+  if (readToken) results.push(["/v2/view with the read token", await get("/v2/view", readToken), "200 or no_data"]);
   let failed = false;
   for (const [what, got, want] of results) {
     console.log(`  ${got === want ? "ok  " : "FAIL"} ${what}: ${got} (expected ${want})`);
@@ -138,38 +162,47 @@ function showTokens(made: { name: string; role: string; token: string }[]): void
 }
 
 async function setup(args: string[]): Promise<void> {
-  const devices = deviceArgs(args);
-  if (devices.length === 0) throw new Refusal("Name the devices: setup --read <name,…> --write <name,…>");
-  // Checked before anything is made
-  await makeTokens(devices, readTokens() ?? []);
+  const { devices, account: chosen } = setupArgs(args);
+  if (devices.length === 0) throw new Refusal("Name the devices: setup --read <name,…> --write <name,…> [--account <ID>]");
 
-  console.log("Cloudflare account:");
-  wrangler(["whoami"]);
-
-  // 1. The database, made once (a run cut short picks up where it stopped)
-  let config = existsSync(PROD) ? readFileSync(PROD, "utf8") : readFileSync(TEMPLATE, "utf8");
-  let id = tomlValue(config, "database_id");
-  if (!id || id === PLACEHOLDER_ID) {
-    id = databaseId(wrangler(["d1", "list", "--json"], { capture: true }));
-    if (id) {
-      console.log(`Using the D1 database ${NAME} that is already there (${id})`);
-    } else {
-      // From an empty folder, asked nothing: wrangler would otherwise offer to write the ID into the committed wrangler.toml
-      const empty = mkdtempSync(join(tmpdir(), "headroom-setup-"));
-      try {
-        wrangler(["d1", "create", NAME], { cwd: empty, input: "" });
-      } finally {
-        rmSync(empty, { recursive: true, force: true });
-      }
-      id = databaseId(wrangler(["d1", "list", "--json"], { capture: true }));
-      if (!id) throw new Refusal("The new D1 database isn't listed");
+  // 1. The account and the database. A setup cut short goes on with what it wrote (marked as in progress); a server set up
+  // already is left alone
+  let config: string;
+  if (existsSync(PROD)) {
+    config = readFileSync(PROD, "utf8");
+    if (!setupInProgress(config)) {
+      throw new Refusal("This server is set up already (wrangler.prod.toml): use tokens, upgrade or check");
     }
-    config = setTomlValue(config, "database_id", id, true);
+    prodConfig();
+    console.log(`Going on with the setup in wrangler.prod.toml (account ${account})`);
+  } else {
+    const picked = pickAccount(wrangler(["whoami", "--json"], { capture: true }), chosen);
+    account = picked.id;
+    console.log(`Cloudflare account: ${picked.name} (${picked.id})`);
+    if (databaseId(wrangler(["d1", "list", "--json"], { capture: true }))) {
+      throw new Refusal(
+        `This account already has a D1 database named ${NAME}. If it is your Headroom server's, set up wrangler.prod.toml by hand (docs/install.md, section 1) and use tokens, upgrade and check; if a setup was cut short before it wrote wrangler.prod.toml, delete that database (npx wrangler d1 delete ${NAME}) and run setup again`,
+      );
+    }
+    // From an empty folder, asked nothing: wrangler would otherwise offer to write the ID into the committed wrangler.toml
+    const empty = mkdtempSync(join(tmpdir(), "headroom-setup-"));
+    try {
+      wrangler(["d1", "create", NAME], { cwd: empty, input: "" });
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+    const id = databaseId(wrangler(["d1", "list", "--json"], { capture: true }));
+    if (!id) throw new Refusal("The new D1 database isn't listed");
+    config = withSetupMark(withAccount(setTomlValue(readFileSync(TEMPLATE, "utf8"), "database_id", id, true), picked.id));
     writeAtomic(PROD, config);
     console.log("Wrote packages/worker/wrangler.prod.toml");
   }
+  // The names are checked before anything else is made
+  const kept = readTokens();
+  const fresh = devices.filter((d) => !kept?.some((e) => e.name === d.name));
+  await makeTokens(fresh, kept ?? []);
 
-  // 2. The tables, 3. the Worker, 4. its host
+  // 2. The tables (a new database: nothing runs on it yet, so every migration goes before the deploy), 3. the Worker, 4. its host
   applyMigrations();
   let host = tomlValue(config, "ALLOWED_HOST");
   if (!host) {
@@ -182,16 +215,21 @@ async function setup(args: string[]): Promise<void> {
   deploy();
 
   // 5, 6. The tokens
-  const before = readTokens();
-  if (before === undefined && hasSecret(wrangler(["secret", "list", "--format", "json", ...PROD_ARGS], { capture: true }), "TOKENS")) {
-    // A server set up earlier has a TOKENS list this script never saw: storing a new one would end every device's token
+  if (kept === undefined && hasSecret(wrangler(["secret", "list", "--format", "json", ...PROD_ARGS], { capture: true }), "TOKENS")) {
+    // A TOKENS list this script never kept: storing a new one would end every device's token
     throw new Refusal(
       "The Worker already has a TOKENS secret that tokens.local.json doesn't hold. Import the list you stored (tokens import <file>), then add devices with tokens add",
     );
   }
-  const { list, made } = await makeTokens(devices, before ?? []);
-  storeTokens(list);
-  showTokens(made);
+  for (const d of devices.filter((d) => !fresh.includes(d))) {
+    console.log(`${d.name} got its token in the run before (to give it a new one: tokens revoke ${d.name}, then tokens add)`);
+  }
+  const { list, made } = await makeTokens(fresh, kept ?? []);
+  if (made.length > 0) {
+    storeTokens(list, kept);
+    showTokens(made);
+  }
+  writeAtomic(PROD, withoutSetupMark(readFileSync(PROD, "utf8")));
 
   // 7. The checks
   console.log(`\nChecking https://${host}:`);
@@ -201,7 +239,6 @@ async function setup(args: string[]): Promise<void> {
 
 async function tokens(args: string[]): Promise<void> {
   const [what, ...rest] = args;
-  prodConfig();
   if (what === "list") {
     const list = readTokens();
     if (!list) throw new Refusal("No tokens.local.json: import the TOKENS list you stored (tokens import <file>)");
@@ -212,11 +249,12 @@ async function tokens(args: string[]): Promise<void> {
     const [file] = rest;
     if (rest.length !== 1 || !file) throw new Refusal("tokens import <file holding the TOKENS JSON array>");
     if (existsSync(TOKENS)) throw new Refusal("tokens.local.json is already there");
-    const list = readTokenList(readFileSync(file, "utf8"));
-    writeAtomic(TOKENS, JSON.stringify(list, null, 2) + "\n");
+    const list = readTokenList(readFileSync(file, "utf8"), "The file");
+    writeAtomic(TOKENS, tokenFile(list));
     console.log(`Kept ${list.length} entries in packages/worker/tokens.local.json (the secret wasn't changed)`);
     return;
   }
+  prodConfig();
   const list = readTokens();
   if (!list) {
     throw new Refusal("No tokens.local.json, so the TOKENS secret's list isn't known here: import it first (tokens import <file>)");
@@ -225,14 +263,14 @@ async function tokens(args: string[]): Promise<void> {
     const [role, name] = rest;
     if ((role !== "read" && role !== "write") || !name || rest.length !== 2) throw new Refusal("tokens add <read|write> <name>");
     const { list: next, made } = await makeTokens([{ role, name }], list);
-    storeTokens(next);
+    storeTokens(next, list);
     showTokens(made);
     return;
   }
   if (what === "revoke") {
     const [name] = rest;
     if (rest.length !== 1 || !name) throw new Refusal("tokens revoke <name>");
-    storeTokens(withoutToken(list, name));
+    storeTokens(withoutToken(list, name), list);
     console.log(`Revoked ${name}'s token (the Worker refuses it within a minute)`);
     return;
   }
@@ -240,7 +278,9 @@ async function tokens(args: string[]): Promise<void> {
 }
 
 async function upgrade(): Promise<void> {
-  const host = tomlValue(prodConfig(), "ALLOWED_HOST");
+  const config = prodConfig();
+  if (setupInProgress(config)) throw new Refusal("The setup hasn't finished: run setup again");
+  const host = tomlValue(config, "ALLOWED_HOST");
   if (!host) throw new Refusal("ALLOWED_HOST isn't set in wrangler.prod.toml: run setup");
   const applied = appliedMigrations(
     wrangler(["d1", "execute", NAME, "--remote", "--json", "--command", "SELECT name FROM d1_migrations ORDER BY id", ...PROD_ARGS], {
@@ -268,7 +308,8 @@ async function main(): Promise<void> {
   if (command === "tokens") return tokens(args);
   if (command === "upgrade") return upgrade();
   if (command === "check") {
-    const host = tomlValue(prodConfig(), "ALLOWED_HOST");
+    if (!existsSync(PROD)) throw new Refusal("packages/worker/wrangler.prod.toml is missing: run setup first");
+    const host = tomlValue(readFileSync(PROD, "utf8"), "ALLOWED_HOST");
     if (!host) throw new Refusal("ALLOWED_HOST isn't set in wrangler.prod.toml: run setup");
     return check(host);
   }

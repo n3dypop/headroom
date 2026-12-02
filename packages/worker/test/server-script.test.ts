@@ -9,12 +9,17 @@ import {
   Refusal,
   appliedMigrations,
   databaseId,
-  deviceArgs,
   hasSecret,
   newToken,
+  pickAccount,
   readTokenList,
   setTomlValue,
+  setupArgs,
+  setupInProgress,
   tomlValue,
+  withAccount,
+  withSetupMark,
+  withoutSetupMark,
   upgradePlan,
   withToken,
   withoutToken,
@@ -92,12 +97,17 @@ test("a new token's line is what the Worker accepts, and the token is its hash's
 });
 
 test("the token list: one token per name, at most the Worker's PCs, revoked by name", async () => {
-  const entry = (name: string, role: "read" | "write"): TokenEntry =>
-    role === "write" ? { name, sha256: "a".repeat(64), role, collector: name } : { name, sha256: "b".repeat(64), role };
+  let n = 0;
+  const entry = (name: string, role: "read" | "write"): TokenEntry => {
+    const sha256 = (++n).toString(16).padStart(64, "0");
+    return role === "write" ? { name, sha256, role, collector: name } : { name, sha256, role };
+  };
   let list = withToken([], entry("iphone", "read"));
   list = withToken(list, entry("pc-1", "write"));
   assert.throws(() => withToken(list, entry("pc-1", "write")), Refusal);
   assert.throws(() => withToken(list, entry("iphone", "write")), Refusal);
+  // The same token under another name: revoking one name wouldn't end it
+  assert.throws(() => withToken(list, { name: "copy", sha256: list[0]!.sha256, role: "read" }), Refusal);
   for (let i = 2; i <= MAX_COLLECTORS; i++) list = withToken(list, entry(`pc-${i}`, "write"));
   assert.throws(() => withToken(list, entry("pc-17", "write")), Refusal);
   list = withToken(list, entry("view", "read"));
@@ -118,19 +128,60 @@ test("a kept list holding anything the Worker would drop is refused, not cleaned
     { name: "pc", sha256: "c".repeat(64), role: "write", collector: "other" },
     { ...ok, collector: "iphone" },
     { ...ok, name: "Has Space" },
+    { ...ok, token: "a-token-kept-by-mistake" },
   ]) {
     assert.throws(() => readTokenList(JSON.stringify([bad])), Refusal, JSON.stringify(bad));
   }
   assert.throws(() => readTokenList("{}"), Refusal);
+  // Refused without showing what the entry holds
+  assert.throws(
+    () => readTokenList(JSON.stringify([ok, { ...ok, name: "pc", token: "a-token-kept-by-mistake" }])),
+    (e: Error) => e instanceof Refusal && e.message.includes("entry 2") && !e.message.includes("a-token-kept-by-mistake"),
+  );
+  // Only the four fields are kept
+  assert.deepEqual(Object.keys(readTokenList(JSON.stringify([ok]))[0]!), ["name", "sha256", "role"]);
 });
 
-test("devices are named by role on the command line", () => {
-  assert.deepEqual(deviceArgs(["--read", "iphone", "--write", "win-desktop,macbook"]), [
-    { role: "read", name: "iphone" },
-    { role: "write", name: "win-desktop" },
-    { role: "write", name: "macbook" },
-  ]);
-  assert.deepEqual(deviceArgs([]), []);
-  assert.throws(() => deviceArgs(["--read"]), Refusal);
-  assert.throws(() => deviceArgs(["iphone"]), Refusal);
+test("setup's command line names the devices by role, and the account at most once", () => {
+  assert.deepEqual(setupArgs(["--read", "iphone", "--write", "win-desktop,macbook"]), {
+    devices: [
+      { role: "read", name: "iphone" },
+      { role: "write", name: "win-desktop" },
+      { role: "write", name: "macbook" },
+    ],
+  });
+  assert.deepEqual(setupArgs(["--account", "a".repeat(32), "--read", "iphone"]), {
+    devices: [{ role: "read", name: "iphone" }],
+    account: "a".repeat(32),
+  });
+  assert.deepEqual(setupArgs([]), { devices: [] });
+  assert.throws(() => setupArgs(["--read"]), Refusal);
+  assert.throws(() => setupArgs(["iphone"]), Refusal);
+  assert.throws(() => setupArgs(["--account", "a", "--account", "b"]), Refusal);
+});
+
+test("the account is the one named, or the only one the sign-in can use", () => {
+  const a = { id: "a".repeat(32), name: "Mine" };
+  const b = { id: "b".repeat(32), name: "Team" };
+  const who = (...accounts: object[]) => JSON.stringify({ loggedIn: true, accounts });
+  assert.deepEqual(pickAccount(who(a)), a);
+  assert.deepEqual(pickAccount(who(a, b), b.id), b);
+  assert.throws(() => pickAccount(who(a, b)), Refusal);
+  assert.throws(() => pickAccount(who(a), b.id), Refusal);
+  assert.throws(() => pickAccount(who()), Refusal);
+  assert.throws(() => pickAccount(who({ id: "../x", name: "bad" })), Refusal);
+  assert.throws(() => pickAccount("You are not authenticated"), Refusal);
+});
+
+test("the configuration names the account under the Worker's name, and carries the setup's mark only until it finishes", () => {
+  const withId = withAccount(TEMPLATE, "c".repeat(32));
+  assert.match(withId, new RegExp(`^name = "headroom"\naccount_id = "${"c".repeat(32)}"$`, "m"));
+  assert.equal(tomlValue(withAccount(withId, "d".repeat(32)), "account_id"), "d".repeat(32));
+  assert.throws(() => withAccount(TEMPLATE, "not-an-id"), Refusal);
+  const marked = withSetupMark(withId);
+  assert.equal(setupInProgress(marked), true);
+  assert.equal(withSetupMark(marked), marked);
+  assert.equal(setupInProgress(withoutSetupMark(marked)), false);
+  assert.equal(withoutSetupMark(marked), withId);
+  assert.equal(setupInProgress(TEMPLATE), false);
 });

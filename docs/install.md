@@ -43,7 +43,7 @@ npx wrangler login
 node packages/worker/scripts/server.ts setup --read iphone --write win-desktop,macbook
 ```
 
-It creates the database (or uses the one named `headroom` that is already there), writes `packages/worker/wrangler.prod.toml`, creates the tables, deploys the Worker, sets `ALLOWED_HOST` to the host it got and deploys again, creates the tokens and stores their list as the `TOKENS` secret, then checks the server (401 without a token, 404 elsewhere, and the read token let in). Each token is printed once, at the end: give it to that device only. The token list (names, roles and the tokens' SHA-256, never the tokens) is kept in `packages/worker/tokens.local.json`, also git-ignored. If a step fails, fix what it says and run the same command again: it goes on from where it stopped.
+It works on the Cloudflare account you signed in to (if that sign-in can use more than one, name it with `--account <ID>`; `npx wrangler whoami` lists them). It creates the database (it stops if the account already has one named `headroom`), writes `packages/worker/wrangler.prod.toml` with the account's ID in it (every later command acts on that account only), creates the tables, deploys the Worker, sets `ALLOWED_HOST` to the host it got and deploys again, creates the tokens and stores their list as the `TOKENS` secret, then checks the server (401 without a token, 404 elsewhere, and the read token let in). Each token is printed once, at the end: give it to that device only. The token list (names, roles and the tokens' SHA-256, never the tokens) is kept in `packages/worker/tokens.local.json`, also git-ignored: keep it and `wrangler.prod.toml` on one computer, since `tokens` stores the whole list each time. If a step fails, fix what it says and run the same command again: it goes on from where it stopped.
 
 Later, to add or revoke a device, or to see the list:
 
@@ -53,7 +53,7 @@ node packages/worker/scripts/server.ts tokens revoke old-phone
 node packages/worker/scripts/server.ts tokens list
 ```
 
-For a server set up by hand, `tokens` needs the `TOKENS` array you stored: save it as a file and run `tokens import <file>` once (the script never overwrites a `TOKENS` secret it doesn't know, since that would end every device's token). `check` runs the checks again.
+For a server set up by hand, add the line `account_id = "<ID>"` under `name = "headroom"` in your `wrangler.prod.toml` (the ID of the account the server is on, from `npx wrangler whoami`), and give `tokens` the `TOKENS` array you stored: save it as a file and run `tokens import <file>` once (the script never overwrites a `TOKENS` secret it doesn't know, since that would end every device's token). `check` runs the checks again.
 
 **By hand**, the same steps:
 
