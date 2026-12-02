@@ -26,7 +26,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer1-pr-review.yml@1ac838471781cd63fab581a0e76894e54c86df1b # v0.2.3
+    uses: n3dypop/repo-autopilot/.github/workflows/layer1-pr-review.yml@6398737aed8487255f1ad704b19d07d42556c404 # v0.2.4
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -49,7 +49,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer4-label-fix.yml@1ac838471781cd63fab581a0e76894e54c86df1b # v0.2.3
+    uses: n3dypop/repo-autopilot/.github/workflows/layer4-label-fix.yml@6398737aed8487255f1ad704b19d07d42556c404 # v0.2.4
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -72,7 +72,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer5-prototype.yml@1ac838471781cd63fab581a0e76894e54c86df1b # v0.2.3
+    uses: n3dypop/repo-autopilot/.github/workflows/layer5-prototype.yml@6398737aed8487255f1ad704b19d07d42556c404 # v0.2.4
     with:
       repo_tier: 'A'
       runtime: 'node'
