@@ -23,6 +23,8 @@ pub const LOCK_FILE: &str = "agent.lock";
 pub const STOP_WAIT: Duration = Duration::from_secs(120);
 /// How long `start` waits for the agent's session to come up
 const START_WAIT: Duration = Duration::from_secs(30);
+/// How long a stop the agent already took is waited for (it releases its fetch turns, then exits)
+const TAKEN_STOP_WAIT: Duration = Duration::from_secs(60);
 /// Where earlier versions registered the agent on Windows (removed on install and uninstall)
 pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE: &str = "Headroom";
@@ -151,6 +153,12 @@ fn stop_with(home: &Path, wait: Duration, withdraw: bool) -> Result<bool, String
     let ours = || std::fs::read_to_string(home.join(STOP_FILE)).is_ok_and(|s| s == session);
     if (result.is_ok() || withdraw) && ours() {
         let _ = std::fs::remove_file(home.join(STOP_FILE));
+    }
+    if withdraw && result.is_err() && !ours() {
+        // Taken by the agent before it was withdrawn: it is ending (a request is taken only between fetches), so that is waited for
+        if wait_for_release(&lock, home, TAKEN_STOP_WAIT).is_ok() {
+            return Ok(true);
+        }
     }
     if withdraw && result.is_err() {
         return Err(
@@ -353,6 +361,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 pub fn install(home: &Path, cfg: &Config) -> Result<Vec<String>, String> {
     crate::config::check_home(home)?;
+    // Not while an update runs (it checked the installed version before its own install)
+    let _update = crate::update::hold_update_lock(home)?;
     stop_or_leave_running(home, STOP_WAIT)?;
     // Copies an earlier update renamed aside (Windows), now that nothing holds them
     crate::update::remove_aside(&bin_dir(home));

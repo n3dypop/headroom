@@ -195,27 +195,171 @@ fn tar() -> PathBuf {
     }
 }
 
-/// A new, empty folder only this user can write in, in the system's temporary folder (this user's own on Windows and macOS). On
-/// macOS any access list it inherited is cleared and checked gone, with its owner and mode
-fn new_private_dir() -> Result<PathBuf, String> {
+/// The folder an update unpacks in. On Windows it is held open without letting others delete or rename it while it lives, so it
+/// can't be swapped for another; dropping it removes the folder
+pub struct Staging {
+    pub path: PathBuf,
+    hold: Option<std::fs::File>,
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        drop(self.hold.take());
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// A new, empty folder only this user can write in, in the system's temporary folder. On macOS any access list it inherited is
+/// cleared and checked gone, with its owner and mode 0700; on Windows it is made with an access list of this user's only that
+/// nothing is inherited into (whatever the temporary folder allows others)
+fn new_private_dir() -> Result<Staging, String> {
     let path = std::env::temp_dir().join(format!("headroom-update-{}", crate::time::now_ms()));
-    #[cfg_attr(not(unix), allow(unused_mut))]
-    let mut b = std::fs::DirBuilder::new();
-    #[cfg(unix)]
+    #[cfg(windows)]
+    create_own_dir(&path)?;
+    #[cfg(not(windows))]
     {
         use std::os::unix::fs::DirBuilderExt;
-        b.mode(0o700);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|e| format!("Cannot create {} ({e})", path.display()))?;
     }
-    b.create(&path)
-        .map_err(|e| format!("Cannot create {} ({e})", path.display()))?;
-    if !private_and_empty(&path) {
-        let _ = std::fs::remove_dir_all(&path);
+    let mut staging = Staging { path, hold: None };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        staging.hold = Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(&staging.path)
+                .map_err(|e| format!("Cannot open {} ({e})", staging.path.display()))?,
+        );
+    }
+    if !private_and_empty(&staging.path) {
         return Err(format!(
             "{} isn't a folder of this user's only, so the update wasn't unpacked there",
-            path.display()
+            staging.path.display()
         ));
     }
-    Ok(path)
+    Ok(staging)
+}
+
+/// Creates `path` with a protected access list giving this user (the process token's user) full control and no one else anything;
+/// what is created in it gets the same
+#[cfg(windows)]
+fn create_own_dir(path: &Path) -> Result<(), String> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        descriptor: *mut c_void,
+        inherit: i32,
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: isize, access: u32, token: *mut isize) -> i32;
+        fn GetTokenInformation(
+            token: isize,
+            class: i32,
+            info: *mut c_void,
+            len: u32,
+            returned: *mut u32,
+        ) -> i32;
+        fn ConvertSidToStringSidW(sid: *mut c_void, out: *mut *mut u16) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl: *const u16,
+            revision: u32,
+            descriptor: *mut *mut c_void,
+            len: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn CloseHandle(handle: isize) -> i32;
+        fn LocalFree(p: *mut c_void) -> *mut c_void;
+        fn CreateDirectoryW(path: *const u16, attributes: *mut SecurityAttributes) -> i32;
+    }
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER: i32 = 1;
+    let fail = |what: &str| {
+        format!(
+            "Cannot create {} ({what}: {})",
+            path.display(),
+            std::io::Error::last_os_error()
+        )
+    };
+    // SAFETY: each call gets buffers of the sizes it is told; the token handle is closed once; the SID string and the descriptor
+    // Windows allocates are freed once with LocalFree after their last use; the TOKEN_USER buffer is 8-byte aligned and starts
+    // with the SID's pointer (SID_AND_ATTRIBUTES), which points into that buffer while it lives
+    unsafe {
+        let mut token = 0isize;
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
+            return Err(fail("the user"));
+        }
+        let mut buf = [0u64; 64];
+        let mut len = 0u32;
+        let got = GetTokenInformation(
+            token,
+            TOKEN_USER,
+            buf.as_mut_ptr().cast(),
+            std::mem::size_of_val(&buf) as u32,
+            &mut len,
+        );
+        CloseHandle(token);
+        if got == 0 {
+            return Err(fail("the user"));
+        }
+        let sid = buf[0] as usize as *mut c_void;
+        let mut text: *mut u16 = std::ptr::null_mut();
+        if ConvertSidToStringSidW(sid, &mut text) == 0 {
+            return Err(fail("the user"));
+        }
+        let n = (0..).take_while(|&i| *text.add(i) != 0).count();
+        let user = String::from_utf16_lossy(std::slice::from_raw_parts(text, n));
+        LocalFree(text.cast());
+        if !user.starts_with("S-1-") || !user[4..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        {
+            return Err(format!(
+                "Cannot create {} (an unexpected user ID)",
+                path.display()
+            ));
+        }
+        // P: nothing inherited from the folder above; OICI: files and folders made in it get the same
+        let sddl: Vec<u16> = format!("D:P(A;OICI;FA;;;{user})")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut descriptor: *mut c_void = std::ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        ) == 0
+        {
+            return Err(fail("the access list"));
+        }
+        let mut attributes = SecurityAttributes {
+            length: std::mem::size_of::<SecurityAttributes>() as u32,
+            descriptor,
+            inherit: 0,
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let made = CreateDirectoryW(wide.as_ptr(), &mut attributes);
+        let error = std::io::Error::last_os_error();
+        LocalFree(descriptor);
+        if made == 0 {
+            return Err(format!("Cannot create {} ({error})", path.display()));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -246,7 +390,9 @@ fn private_and_empty(path: &Path) -> bool {
         }
         let acl = acl_get_file(c.as_ptr(), ACL_TYPE_EXTENDED);
         if acl.is_null() {
-            true
+            // None only when it says there is none (ENOENT); any other failure doesn't show it's gone
+            const ENOENT: i32 = 2;
+            std::io::Error::last_os_error().raw_os_error() == Some(ENOENT)
         } else {
             let mut entry: *mut c_void = std::ptr::null_mut();
             let has_entry = acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) == 0;
@@ -266,8 +412,7 @@ fn private_and_empty(path: &Path) -> bool {
         && std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_none())
 }
 
-/// Windows: the folder is new (creating it fails if it exists) in this user's temporary folder, which only this user, the system
-/// and administrators can open
+/// Windows: the folder is new (creating it fails if it exists), made with this user's access list (create_own_dir) and held open
 #[cfg(not(target_os = "macos"))]
 fn private_and_empty(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
@@ -291,27 +436,60 @@ pub fn remove_aside(bin: &Path) {
     }
 }
 
-/// The executables in use, copied to `previous/` (replacing what an earlier update kept there; each whole or not at all)
+/// The executables in use, copied to `previous/` (replacing what an earlier update kept there). Both are copied beside first, then
+/// put in place, so a copy that fails leaves what was there
 fn keep_previous(home: &Path) -> Result<PathBuf, String> {
     let bin = crate::install::bin_dir(home);
     let previous = home.join(PREVIOUS_DIR);
     std::fs::create_dir_all(&previous)
         .map_err(|e| format!("Cannot create {} ({e})", previous.display()))?;
-    for name in ["headroom", "headroomw"] {
+    let names = ["headroom", "headroomw"];
+    let beside = |name: &str| previous.join(format!("{}.new", exe(name)));
+    for name in names {
         let from = bin.join(exe(name));
-        let to = previous.join(exe(name));
-        let tmp = previous.join(format!("{}.new", exe(name)));
-        std::fs::copy(&from, &tmp)
-            .and_then(|_| std::fs::rename(&tmp, &to))
-            .map_err(|e| {
-                format!(
-                    "Cannot keep {} in {} ({e})",
-                    from.display(),
-                    previous.display()
-                )
-            })?;
+        if let Err(e) = std::fs::copy(&from, beside(name)) {
+            for n in names {
+                let _ = std::fs::remove_file(beside(n));
+            }
+            return Err(format!(
+                "Cannot keep {} in {} ({e})",
+                from.display(),
+                previous.display()
+            ));
+        }
+    }
+    for name in names {
+        std::fs::rename(beside(name), previous.join(exe(name)))
+            .map_err(|e| format!("Cannot keep {} in {} ({e})", exe(name), previous.display()))?;
     }
     Ok(previous)
+}
+
+/// The variable an update sets for the `install` it runs, which then doesn't wait for the update lock the update holds
+const UPDATE_HOLDS_LOCK: &str = "HEADROOM_UPDATE_HOLDS_LOCK";
+
+/// The update lock, held while the returned file lives (None when the update that runs this install holds it). install takes it
+/// too, so a version installed by hand can't be overwritten by an update that checked the version before
+pub fn hold_update_lock(home: &Path) -> Result<Option<std::fs::File>, String> {
+    if std::env::var_os(UPDATE_HOLDS_LOCK).is_some_and(|v| v == "1") {
+        return Ok(None);
+    }
+    let path = home.join(UPDATE_LOCK);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("Cannot open {} ({e})", path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err("An update or install is running; try again when it ends".into())
+        }
+        Err(std::fs::TryLockError::Error(e)) => {
+            Err(format!("Cannot lock {} ({e})", path.display()))
+        }
+    }
 }
 
 /// What `program --version` says it is ("headroom X.Y.Z")
@@ -404,16 +582,7 @@ fn update(home: &Path, check_only: bool) -> Result<Vec<String>, String> {
     }
 
     // One update at a time, and only over the version this program is (another update may have installed one meanwhile)
-    let lock_path = home.join(UPDATE_LOCK);
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&lock_path)
-        .map_err(|e| format!("Cannot open {} ({e})", lock_path.display()))?;
-    if lock.try_lock().is_err() {
-        return Err("Another update is running".into());
-    }
+    let lock = hold_update_lock(home)?;
     let now = version_of(&installed)?;
     if now != own {
         return Err(format!(
@@ -423,10 +592,20 @@ fn update(home: &Path, check_only: bool) -> Result<Vec<String>, String> {
     }
     remove_aside(&bin);
     let staging = new_private_dir()?;
-    let result = install_from(home, &staging, &name, &package, v);
-    let _ = std::fs::remove_dir_all(&staging);
+    let result = install_from(home, &staging.path, &name, &package, v);
+    drop(staging);
     drop(lock);
     result
+}
+
+/// `program install`, run for this update (which holds the update lock)
+fn run_install(program: &Path, home: &Path) -> bool {
+    Command::new(program)
+        .arg("install")
+        .current_dir(home)
+        .env(UPDATE_HOLDS_LOCK, "1")
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Unpacks the checked package in `staging`, checks its version and protocol, keeps the executables in use and runs its `install`;
@@ -459,12 +638,7 @@ fn install_from(
     } else {
         None
     };
-    let ok = Command::new(&new)
-        .arg("install")
-        .current_dir(home)
-        .status()
-        .is_ok_and(|s| s.success());
-    if ok {
+    if run_install(&new, home) {
         return Ok(vec![format!(
             "Updated Headroom to {} (the version before is kept in {})",
             show(v),
@@ -507,18 +681,22 @@ fn put_back(home: &Path, previous: &Path, aside: Option<&Path>) -> Result<String
         crate::install::start(home)?;
         return Ok("Nothing was replaced, and the agent runs as before".into());
     }
-    let back = Command::new(previous.join(exe("headroom")))
-        .arg("install")
-        .current_dir(home)
-        .status()
-        .is_ok_and(|s| s.success());
-    if !back {
+    if !run_install(&previous.join(exe("headroom")), home) {
         if let Some(aside) = aside
             && !installed.exists()
         {
             let _ = std::fs::rename(aside, &installed);
         }
-        return Err("Going back didn't work either (see above)".into());
+        // Its copy may have gone through and a later step (such as autostart's registration) failed: the agent is started anyway
+        let started = crate::install::start(home).is_ok();
+        return Err(format!(
+            "Going back didn't work either (see above){}",
+            if started {
+                "; the agent was started"
+            } else {
+                ""
+            }
+        ));
     }
     Ok("The version before was installed again".into())
 }
@@ -748,13 +926,15 @@ mod tests {
         let record = get(&format!("{base}.sha256"), MAX_RECORD_BYTES).unwrap();
         let signature = get(&format!("{base}.sha256.sig"), MAX_RECORD_BYTES).unwrap();
         assert!(genuine(&PUBLIC_KEY, &name, &package, &record, &signature));
-        let dir = new_private_dir().unwrap();
+        let staging = new_private_dir().unwrap();
+        let dir = staging.path.clone();
         assert!(unpack(&dir, &name, &package, v).unwrap().is_file());
         assert!(
             unpack(&dir, &name, &package, (0, 3, 3)).is_err(),
             "named as another version"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
+        drop(staging);
+        assert!(!dir.exists());
         let answer: Value =
             serde_json::from_slice(&get(LATEST, MAX_ANSWER_BYTES).unwrap()).unwrap();
         assert!(newer_release(&answer, (0, 3, 1)).is_some());
@@ -765,18 +945,32 @@ mod tests {
         let a = new_private_dir().unwrap();
         std::thread::sleep(Duration::from_millis(2));
         let b = new_private_dir().unwrap();
-        assert_ne!(a, b);
-        assert!(private_and_empty(&a));
-        std::fs::write(a.join("x"), b"x").unwrap();
-        assert!(!private_and_empty(&a), "not empty");
+        assert_ne!(a.path, b.path);
+        assert!(private_and_empty(&a.path));
+        std::fs::write(a.path.join("x"), b"x").unwrap();
+        assert!(!private_and_empty(&a.path), "not empty");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o770)).unwrap();
-            assert!(!private_and_empty(&b), "others may write");
+            std::fs::set_permissions(&b.path, std::fs::Permissions::from_mode(0o770)).unwrap();
+            assert!(!private_and_empty(&b.path), "others may write");
         }
-        for d in [a, b] {
-            std::fs::remove_dir_all(d).unwrap();
+        // Held open: it can't be renamed (and swapped for another) while it lives
+        #[cfg(windows)]
+        assert!(std::fs::rename(&b.path, b.path.with_extension("moved")).is_err());
+        // One entry, this user's full control passed to what is made in it, nothing inherited ("(I)")
+        #[cfg(windows)]
+        {
+            let out = Command::new("icacls").arg(&b.path).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            let entries: Vec<&str> = text.lines().filter(|l| l.contains(":(")).collect();
+            assert_eq!(entries.len(), 1, "{text}");
+            assert!(entries[0].ends_with("(OI)(CI)(F)"), "{text}");
+        }
+        let paths = [a.path.clone(), b.path.clone()];
+        drop((a, b));
+        for p in paths {
+            assert!(!p.exists(), "removed when dropped");
         }
     }
 
