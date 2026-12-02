@@ -706,7 +706,7 @@ fn install_from(
         "To be sure of the version that runs, run install from the package of Headroom {} you kept",
         show(own_version())
     );
-    Err(match put_back(home, &previous, aside.as_deref()) {
+    Err(match put_back(home, &previous, aside.as_deref(), &new) {
         Ok(how) => format!("{failed} {how}. {sure}"),
         Err(e) => format!("{failed} {e}. {sure}"),
     })
@@ -714,8 +714,13 @@ fn install_from(
 
 /// After a failed install: when nothing in `bin` was replaced, this program goes back in place (Windows) and the agent is started
 /// again (an install stopped it, or a stop it asked for may still end it); otherwise the version kept in `previous` is installed
-/// again (its install stops, copies, registers and starts)
-fn put_back(home: &Path, previous: &Path, aside: Option<&Path>) -> Result<String, String> {
+/// again (its install stops, copies, registers and starts), only with Gemini turned off. `new`: the new package's program
+fn put_back(
+    home: &Path,
+    previous: &Path,
+    aside: Option<&Path>,
+    new: &Path,
+) -> Result<String, String> {
     let bin = crate::install::bin_dir(home);
     let same = |name: &str, alt: Option<&Path>| {
         let kept = std::fs::read(previous.join(exe(name))).ok();
@@ -741,10 +746,29 @@ fn put_back(home: &Path, previous: &Path, aside: Option<&Path>) -> Result<String
     // Something was replaced, so the newer agent may have run. With Gemini not turned off, an earlier version may not read what it
     // left (docs/install.md, section 4, step 3): the version before isn't installed and started on its own
     if gemini_may_be_on(home) {
-        return Err(
-            "Gemini isn't turned off in config.toml, so the version before wasn't put back on its own: follow docs/install.md, section 4, step 3 (check the Gemini account or set [gemini] enabled = false, then run install from the old package)"
-                .into(),
-        );
+        let step3 = "follow docs/install.md, section 4, step 3 (check the Gemini account or set [gemini] enabled = false, then run install from the old package)";
+        // Both of the new version's programs in place (a later step such as autostart's registration failed): that version is started
+        let is_new = |name: &str| {
+            let theirs = new
+                .parent()
+                .and_then(|d| std::fs::read(d.join(exe(name))).ok());
+            theirs.is_some() && theirs == std::fs::read(bin.join(exe(name))).ok()
+        };
+        if is_new("headroom") && is_new("headroomw") {
+            let started = crate::install::start(home).is_ok();
+            return Err(format!(
+                "The new version's programs are in place but a later step of its install failed{}. Gemini isn't turned off in config.toml, so the version before wasn't put back on its own: run install from the new package again, or {step3}",
+                if started {
+                    " (the agent was started)"
+                } else {
+                    ", and the agent couldn't be started"
+                }
+            ));
+        }
+        return Err(format!(
+            "{} holds programs of more than one version, and Gemini isn't turned off in config.toml, so the version before wasn't put back on its own: {step3}",
+            bin.display()
+        ));
     }
     if !run_install(&previous.join(exe("headroom")), home) {
         if let Some(aside) = aside

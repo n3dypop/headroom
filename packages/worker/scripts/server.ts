@@ -290,6 +290,8 @@ function showTokens(made: { name: string; role: string; token: string }[]): void
 async function setup(args: string[]): Promise<void> {
   const { devices, account: chosen } = setupArgs(args);
   if (devices.length === 0) throw new Refusal("Name the devices: setup --read <name,…> --write <name,…> [--account <ID>]");
+  // The names, and whether the list fits a secret, before anything is made (checked again below with the list then known)
+  checkSecretSize((await makeTokens(devices.filter((d) => !readTokens()?.some((e) => e.name === d.name)), readTokens() ?? [])).list);
 
   // 1. The account and the database. A setup cut short goes on with what it wrote (marked as in progress); a server set up
   // already is left alone
@@ -355,8 +357,13 @@ async function setup(args: string[]): Promise<void> {
     writeAtomic(PROD, config);
     console.log(`Set ALLOWED_HOST to ${host}`);
   }
-  // The host the Worker answers on, as this deploy gives it: a read token is sent to ALLOWED_HOST only when they agree
+  // The host the Worker answers on, as this deploy gives it, must be ALLOWED_HOST: nothing is stored or sent for another host
   const deployedHost = workersHost(deploy());
+  if (deployedHost !== host) {
+    throw new Refusal(
+      `ALLOWED_HOST in wrangler.prod.toml is ${host}, but this deploy gives ${deployedHost ?? "no workers.dev host"}: set ALLOWED_HOST to the Worker's host, then run setup again`,
+    );
+  }
   if (plan?.after.length) {
     console.log(`Applying after the deploy: ${plan.after.join(", ")}`);
     applyMigrations();
@@ -381,9 +388,7 @@ async function setup(args: string[]): Promise<void> {
 
   // 7. The checks
   console.log(`\nChecking https://${host}:`);
-  const madeRead = made.find((m) => m.role === "read")?.token;
-  const readToken = deployedHost === host ? madeRead : undefined;
-  if (madeRead && !readToken) console.log("  (the deploy didn't name this host, so the read token isn't sent to it)");
+  const readToken = made.find((m) => m.role === "read")?.token;
   await check(host, readToken);
   if (!readToken && devices.some((d) => d.role === "read")) {
     console.log("  (no read token was made in this run, so none is checked here: the widget shows whether yours is let in)");
