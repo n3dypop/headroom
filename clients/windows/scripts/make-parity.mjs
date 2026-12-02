@@ -267,6 +267,26 @@ cases.push({
   offsets: [0, 30, 700],
 });
 
+// A 5-hour limit used up on its own until after the weekly one resets keeps its own reset (one resetting first is held)
+cases.push({
+  name: "a 5h limit used up past the weekly reset keeps its own",
+  body: body({
+    claude: provider([win("five_hour", 100, { resets: 240 }), win("seven_day", 100, { resets: 90 })], { blocked: true }),
+    codex: provider([win("five_hour", 100, { resets: 60 }), win("seven_day", 100, { resets: 180 })], { blocked: true }),
+    gemini: provider([win("five_hour", 100, { resets: null }), win("seven_day", 100, { resets: 120 })], { blocked: true }),
+  }),
+  offsets: [0, 100, 200],
+});
+cases.push({
+  name: "a 5h limit used up while the weekly reset is unknown is held",
+  body: body({
+    claude: provider([win("five_hour", 100, { resets: 60 }), win("seven_day", 100, { resets: null })], { blocked: true }),
+    codex: provider([win("five_hour", 40, { resets: 60 }), win("seven_day", 100, { resets: null })], { blocked: true }),
+    gemini: null,
+  }),
+  offsets: [0, 90],
+});
+
 cases.push({
   name: "small remainders, odd names and scopes",
   body: body({

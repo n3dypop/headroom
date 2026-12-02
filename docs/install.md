@@ -554,8 +554,8 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      `Headroom` value in your user's Run key, removed when you turn it off). Started that way, it is kept running: if it ends
      abnormally (a crash, or ended from Task Manager) it starts again after a short wait, at most 5 times in 30 minutes. **Quit
      Headroom** ends it for the session. **Check for new versions** is off unless you turn it on: then Headroom asks GitHub once a
-     day which release is the newest (the request carries nothing about you, your server or your token), tells you once when a
-     newer one is out, and puts **Update to vX.Y.Z…** at the top of the tray menu, which opens that release's page. What it knows is
+     day which release is the newest (also right after you turn it on, unless it asked less than an hour before; the request
+     carries nothing about you, your server or your token), tells you once when a newer one is out, and puts **Update to vX.Y.Z…** at the top of the tray menu, which opens that release's page. What it knows is
      kept in `update.json` beside the settings.
    - **The last values:** Headroom keeps the last view it read in `view-cache.json` beside its settings (the server's address, when
      it was saved and the view as the server sent it; never the token). At the next start it shows those values at once, for the
@@ -641,8 +641,9 @@ with a read token and never touches Claude, Codex or Gemini. It is a preview, an
    - **Limits:** it shows the default providers (it takes no parameter). A click opens Headroom's window at the Overview (starting
      the app first if it isn't running). New values can take up to 15 minutes to appear, since macOS limits how often a widget is
      redrawn. When the app can't read the server, or hasn't read it
-     for 20 minutes (it isn't running), the widget says **Can't update** with the age of its values; before a server is set it says
-     **Open Headroom to connect**; the sample is marked **Demo**.
+     for 20 minutes (it isn't running), the widget says **Can't update** with the age of its values. After a force quit or a crash,
+     the widget can keep its earlier look until macOS next refreshes it; **Quit Headroom** marks the values as old and immediately
+     requests a widget refresh. Before a server is set it says **Open Headroom to connect**; the sample is marked **Demo**.
 8. **Remove it:** in **Settings**, turn off starting at login and choose **Remove token** (or delete the `headroom-desktop` items in
    Keychain Access), then choose **Quit Headroom** and delete `Headroom.app` and `~/Library/Application Support/Headroom/`. Remove its line from `TOKENS` on the server too.
 

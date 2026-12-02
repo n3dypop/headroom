@@ -11,7 +11,7 @@
 // From here down to "Widget rendering below" everything is a pure function that doesn't use the Scriptable API (tested with Node).
 // Startup is at the end (main runs after all constants are defined)
 
-const HEADROOM_VERSION = 126;
+const HEADROOM_VERSION = 127;
 /** View version this script can read (VIEW_VERSION in packages/core) */
 const VIEW_VERSION = 1;
 /** Settings are stored as JSON in a single Keychain item (so the server and credentials are always read as a pair) */
@@ -521,6 +521,10 @@ function heldByWeekly(w, p, now) {
   if (!weekly || weekly.scope || weekly.used_percent < 100) return w;
   const reset = Date.parse(weekly.resets_at ?? "");
   if (Number.isFinite(reset) && reset <= now.getTime()) return w;
+  // Used up on its own until after the weekly limit resets (or until a time not known): its own reset is the one that counts. With
+  // the weekly reset unknown it is held (it can't be used before a time not known)
+  const own = Date.parse(w.resets_at ?? "");
+  if (w.used_percent >= 100 && Number.isFinite(reset) && !(own <= now.getTime()) && !(own <= reset)) return w;
   return { ...w, used_percent: 100, resets_at: weekly.resets_at, held_by_weekly: true };
 }
 
@@ -1717,6 +1721,15 @@ function selectAlerts(events, view, now, opts = {}) {
     : [];
   const limitsInBatch = list.filter((e) => e.kind === "limit" && e.window_id);
   const limitInBatch = (e) => limitsInBatch.some((l) => keyOf(l) === keyOf(e) && sameAccount(l.boundary, eventAt(l), e));
+  // A limit the view shows used up (on its own, or a 5-hour one held by a used-up weekly one): none of it is left, whatever the event
+  // saw before
+  const usedUpNow = (e) => {
+    const p = viewFor(e)?.[e.provider];
+    const w = e.window_id ? p?.windows?.[e.window_id] : null;
+    if (!w) return false;
+    const s = atDisplayTime(w, now, p);
+    return !s.reset_passed && s.used_percent >= 100;
+  };
   const stillFull = (e) => (viewFor(e)?.[e.provider]?.main_window_ids ?? []).some((id) => {
     const w = atDisplayTime(viewFor(e)[e.provider].windows[id], now, viewFor(e)[e.provider]);
     return !w.reset_passed && w.used_percent >= 100;
@@ -1767,7 +1780,7 @@ function selectAlerts(events, view, now, opts = {}) {
       }
       push(e, `${eventPhrase(e)} · usable again`);
     } else if ((e.kind === "soon" && (e.threshold === 30 || e.threshold === 15)) || (e.kind === "threshold" && e.threshold === 95)) {
-      if (times || !overall || !e.provider || has(warned, e) || limitInBatch(e) || has(limits, e)) continue;
+      if (times || !overall || !e.provider || has(warned, e) || limitInBatch(e) || has(limits, e) || usedUpNow(e)) continue;
       let text = `${eventPhrase(e)}${back}`;
       if (e.kind === "soon") {
         // The run-out time: the view's forecast now if it has the limit (a forecast that lasts drops the warning), otherwise at the

@@ -18,7 +18,7 @@ const DAY: f64 = 24.0 * 60.0 * MINUTE;
 /** The run-out reminder rings this many minutes before the forecast run-out time */
 const RUNOUT_LEAD_MINUTES: f64 = 15.0;
 /** Events older than this when read are not told (the moment has passed) */
-const ALERT_MAX_AGE_MINUTES: f64 = 12.0 * 60.0;
+pub const ALERT_MAX_AGE_MINUTES: f64 = 12.0 * 60.0;
 /** Most alerts listed in one notification */
 const MAX_ALERT_LINES: usize = 5;
 /** How long told cycles and fired reminders are remembered */
@@ -378,6 +378,17 @@ pub fn select_alerts(
         (!(accepted.is_finite() && event_at(e) < accepted)).then_some(view)
     };
     let provider_for = |e: &Event| -> Option<&Provider> { view_for(e)?.provider(e.provider?) };
+    // A limit the view shows used up (on its own, or a 5-hour one held by a used-up weekly one): none of it is left, whatever the
+    // event saw before
+    let used_up_now = |e: &Event| {
+        provider_for(e).is_some_and(|p| {
+            p.window(e.window_id.as_deref().unwrap_or(""))
+                .is_some_and(|w| {
+                    let s = at_display_time(w, now, Some(p));
+                    !s.reset_passed && s.w.used_percent >= 100.0
+                })
+        })
+    };
     // A reminder counts for an event of the same account only: by stamps, and one without a stamp only while no switch is known
     let reminder_of = |r: &Record, e: &Event| match (r.boundary.as_deref(), e.boundary.as_deref()) {
         (Some(a), Some(b)) => a == b,
@@ -563,6 +574,7 @@ pub fn select_alerts(
                     || has(&warned, e)
                     || limit_in_batch(e)
                     || has(&limits, e)
+                    || used_up_now(e)
                 {
                     continue;
                 }

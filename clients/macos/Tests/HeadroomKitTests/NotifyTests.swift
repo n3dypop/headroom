@@ -216,6 +216,11 @@ final class NotifyTests: XCTestCase {
         // Read right after its reset (the plan no longer has it): kept, and shown once
         s.plan([], now: reset + 5_000, gen: generationMark(3))
         XCTAssertEqual(s.fireDue(now: reset + 5_000).map(\.body), ["↻ Reset · usable again"])
+        // Another account's (the provider switched since): not shown
+        var other = NotifyState(key: "k")
+        other.plan([back], now: reset - 60_000, gen: generationMark(3))
+        other.plan([], now: reset + 5_000, gen: generationMark(3), switched: { $0.boundary == "#0" })
+        XCTAssertEqual(other.fireDue(now: reset + 5_000), [])
         // Past REMINDER_WAIT_MS it goes unshown
         var late = NotifyState(key: "k")
         late.plan([back], now: reset - 60_000, gen: generationMark(3))
@@ -236,6 +241,46 @@ final class NotifyTests: XCTestCase {
         var due = NotifyState(key: "k")
         due.plan([runout], now: t - 1000, gen: generationMark(4))
         XCTAssertEqual(due.fireDue(now: t + 10 * 60_000).count, 1)
+        // Long past its time and planned again from the same view (a timer after the Mac slept): not shown; from a new view: now
+        var slept = NotifyState(key: "k")
+        slept.plan([runout], now: t - 1000, gen: generationMark(4))
+        var again = runout
+        again.fireAt = t + 12 * 60_000
+        slept.plan([again], now: t + 12 * 60_000, gen: generationMark(4), fresh: false)
+        XCTAssertEqual(slept.fireDue(now: t + 12 * 60_000), [])
+        XCTAssertEqual(slept.nextFireAt, nil)
+        // Held: a later plan from the same view doesn't take it for a new one; a new view still planning it shows it
+        var later = runout
+        later.fireAt = t + 20 * 60_000
+        slept.plan([later], now: t + 20 * 60_000, gen: generationMark(4), fresh: false)
+        XCTAssertEqual(slept.fireDue(now: t + 20 * 60_000), [])
+        XCTAssertEqual(slept.reminders.map(\.held), [true])
+        XCTAssertEqual(NotifyState(json: slept.json).reminders.map(\.held), [true])
+        slept.plan([later], now: t + 21 * 60_000, gen: generationMark(4), fresh: true)
+        XCTAssertEqual(slept.fireDue(now: t + 21 * 60_000).count, 1)
+        var woke = NotifyState(key: "k")
+        woke.plan([runout], now: t - 1000, gen: generationMark(4))
+        woke.plan([again], now: t + 12 * 60_000, gen: generationMark(4), fresh: true)
+        XCTAssertEqual(woke.fireDue(now: t + 12 * 60_000).count, 1)
+        // Due while the app wasn't running: held for the first view, which shows it if it still plans it
+        var restarted = NotifyState(key: "k")
+        restarted.plan([runout], now: t - 120_000, gen: generationMark(4))
+        restarted.holdDue(now: t + 8 * 60_000)
+        XCTAssertEqual(restarted.fireDue(now: t + 8 * 60_000), [])
+        XCTAssertEqual(restarted.nextFireAt, nil)
+        var first = runout
+        first.fireAt = t + 9 * 60_000
+        restarted.plan([first], now: t + 9 * 60_000, gen: generationMark(4), fresh: true)
+        XCTAssertEqual(restarted.fireDue(now: t + 9 * 60_000).count, 1)
+        // A reset reminder due while the app wasn't running, gone from the first view's plan (the limit is back): shown then
+        let back = PlannedReminder(kind: "back", provider: "claude", windowId: "five_hour", cycle: t, fireAt: t, boundary: "#0",
+                                   title: "Claude · 5h limit", body: "Back")
+        var reset = NotifyState(key: "k")
+        reset.plan([back], now: t - 120_000, gen: generationMark(4))
+        reset.holdDue(now: t + 8 * 60_000)
+        XCTAssertEqual(reset.fireDue(now: t + 8 * 60_000), [])
+        reset.plan([], now: t + 9 * 60_000, gen: generationMark(4), fresh: true)
+        XCTAssertEqual(reset.fireDue(now: t + 9 * 60_000).count, 1)
         // A run-out reminder the plan dropped goes, even just due (its forecast eased)
         var eased = NotifyState(key: "k")
         eased.plan([runout], now: t - 1000, gen: generationMark(4))

@@ -1,5 +1,6 @@
 // The update notice, while "Check for new versions" is on: GitHub's latest release is asked once a day at most (on the app's own
-// turns: its start, each turn of the reader, waking), never with the server's token or anything about the user. A newer version
+// turns: its start, each turn of the reader, waking; also when the switch is turned on, unless it asked less than an hour before),
+// never with the server's token or anything about the user. A newer version
 // is told once and offered in the menu bar's menu. Only Headroom.app has a version to compare (a bare build never asks).
 
 import AppKit

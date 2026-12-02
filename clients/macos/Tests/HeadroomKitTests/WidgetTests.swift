@@ -366,6 +366,22 @@ extension WidgetTests {
         newer.take(.success(sanitizeView(body)), now: Int64(now + minute), mono: 2, body: body)
         let next = try XCTUnwrap(WidgetSnapshot.of(newer, series: [], previous: shown))
         XCTAssertTrue(next.change(from: shown, now: now + minute) == (true, false))
+        // Only the server's number for its data moved (a save with nothing else new): not written
+        var renumbered = shown
+        if case .object(var o)? = renumbered.view {
+            o["data_version"] = .number((o["data_version"]?.number ?? 0) + 1)
+            renumbered.view = .object(o)
+        }
+        XCTAssertNotEqual(renumbered.view, shown.view)
+        XCTAssertTrue(renumbered.change(from: shown, now: now + 5 * minute) == (false, false))
+        // A provider stopped (its access denied): at once
+        var stopped = live
+        var parts = try XCTUnwrap(demoBody(now + minute).object)
+        var claude = try XCTUnwrap(parts["claude"]?.object)
+        claude["error_code"] = .string("access_denied")
+        parts["claude"] = .object(claude)
+        stopped.take(.success(sanitizeView(.object(parts))), now: Int64(now + minute), mono: 2, body: .object(parts))
+        XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(stopped, series: [], previous: shown)).change(from: shown, now: now + minute) == (true, true))
         var failed = live
         failed.error = ReadError.network.text
         XCTAssertTrue(try XCTUnwrap(WidgetSnapshot.of(failed, series: [], previous: shown)).change(from: shown, now: now) == (true, true))

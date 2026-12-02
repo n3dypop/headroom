@@ -1,5 +1,6 @@
-//! The update notice (off unless chosen in Settings > Behavior): once a day it asks GitHub which release is the newest, and when it
-//! is newer than this one, tells it once (a notification) and offers it at the top of the tray's menu. The request is its own:
+//! The update notice (off unless chosen in Settings > Behavior): once a day it asks GitHub which release is the newest (also when
+//! the switch is turned on, unless it asked less than an hour before), and when it is newer than this one, tells it once (a
+//! notification, recorded once Windows showed it; never an older version than one told) and offers it at the top of the tray's menu. The request is its own:
 //! https only, no redirects, a small body, a generic User-Agent and nothing about the user, their server or their token. The page
 //! opened is built here from the checked version, never taken from the answer. What it knows is kept in update.json beside the
 //! settings (when it last asked, the newest version seen, the version already told), written when it changes.
@@ -86,16 +87,28 @@ pub fn took(k: &Kept, answer: Option<Option<String>>, now: f64) -> Kept {
     }
 }
 
-/** The version to tell now, once per version: one newer than this app that wasn't told yet */
+/** The version to tell now, once per version: one newer than this app and than the one told (a newest release that goes back to
+ * an older one isn't told again) */
 pub fn to_tell(k: &Kept, own: Version) -> Option<String> {
     let newest = k.newest.as_ref()?;
-    (parse_tag(newest)? > own && k.told.as_deref() != Some(newest)).then(|| newest.clone())
+    let v = parse_tag(newest)?;
+    let after_told = k.told.as_deref().and_then(parse_tag).is_none_or(|t| v > t);
+    (v > own && after_told).then(|| newest.clone())
 }
 
-/** A version shown as a notification: recorded as told */
+/** A version shown as a notification: recorded as told (never an older one over a newer) */
 pub fn told(k: &Kept, version: &str) -> Kept {
+    let newer = match (parse_tag(version), k.told.as_deref().and_then(parse_tag)) {
+        (Some(v), Some(t)) => v > t,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
     Kept {
-        told: Some(version.to_string()),
+        told: if newer {
+            Some(version.to_string())
+        } else {
+            k.told.clone()
+        },
         ..k.clone()
     }
 }
@@ -211,8 +224,8 @@ pub fn tick(just_on: bool) {
     });
 }
 
-/** The notification waiting, if any (title, body): only while the switch is on, and then its version is recorded as told. Off,
- * it is dropped untold */
+/** The notification waiting, if any (title, body): only while the switch is on (off, it is dropped untold). Its version is
+ * recorded as told once the tray has shown it (`shown`) */
 pub fn next() -> Option<(String, String)> {
     let on = on();
     with(|st| {
@@ -220,15 +233,24 @@ pub fn next() -> Option<(String, String)> {
         if !on {
             return None;
         }
+        // Kept for shown and put_back
+        st.shown = Some(version);
+        Some((title, body))
+    })
+}
+
+/** Windows showed the notification `next` gave: its version is recorded as told (once) */
+pub fn shown() {
+    with(|st| {
+        let Some(version) = st.shown.take() else {
+            return;
+        };
         let next = told(&st.kept, &version);
         if next != st.kept {
             save(&next);
             st.kept = next;
         }
-        // Kept for put_back, should the balloon not be taken
-        st.shown = Some(version);
-        Some((title, body))
-    })
+    });
 }
 
 /** A notification that couldn't be shown: kept for when the icon is back */
@@ -403,6 +425,21 @@ mod tests {
             offered(&told, own).as_deref(),
             Some("v1.1.0"),
             "still offered"
+        );
+        // The newest goes back to an older release than the one told: not told again (still offered)
+        let newer = took(&told, Some(Some("v1.2.0".into())), 2_000.0);
+        let newer = self::told(&newer, "v1.2.0");
+        let back = took(&newer, Some(Some("v1.1.0".into())), 3_000.0);
+        assert_eq!(to_tell(&back, own), None);
+        assert_eq!(offered(&back, own).as_deref(), Some("v1.1.0"));
+        assert_eq!(
+            self::told(&back, "v1.1.0").told.as_deref(),
+            Some("v1.2.0"),
+            "never an older one over a newer"
+        );
+        assert_eq!(
+            to_tell(&took(&back, Some(Some("v1.3.0".into())), 4_000.0), own).as_deref(),
+            Some("v1.3.0")
         );
         // A failure keeps what was known (and waits a day)
         let failed = took(&told, None, 5_000.0);

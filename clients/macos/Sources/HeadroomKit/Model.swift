@@ -480,6 +480,10 @@ func heldByWeekly(_ w: Window, _ p: Provider?, _ now: Double) -> Window? {
           let weekly = p.window("seven_day"), (weekly.scope ?? "").isEmpty, weekly.usedPercent >= 100 else { return nil }
     let reset = parseTime(weekly.resetsAt)
     if reset.isFinite && reset <= now { return nil }
+    // Used up on its own until after the weekly limit resets (or until a time not known): its own reset is the one that counts. With
+    // the weekly reset unknown it is held (it can't be used before a time not known)
+    let own = parseTime(w.resetsAt)
+    if w.usedPercent >= 100 && reset.isFinite && !(own <= now) && !(own <= reset) { return nil }
     var held = w
     held.usedPercent = 100
     held.resetsAt = weekly.resetsAt

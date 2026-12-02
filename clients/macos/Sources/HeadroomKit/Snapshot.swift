@@ -132,12 +132,17 @@ public struct WidgetSnapshot: Equatable {
         guard let last else { return (true, true) }
         if !sameShown(as: last) {
             let urgent = last.mode != mode || last.stale != stale || (last.view == nil) != (view == nil) || last.error != error
-                || last.altIcons != altIcons || last.sample != sample
+                || last.altIcons != altIcons || last.sample != sample || Self.states(last.view) != Self.states(view)
             return (true, urgent)
         }
         guard mode == .live, view != nil, !stale, let read = readAt, let before = last.readAt, read - before >= REFRESH_READ_MS
         else { return (false, false) }
         return (true, now - before > LOST_READ_MS)
+    }
+
+    /** Each provider's status and error in a view: a change (a stop, an access denial) is drawn at once, as a failed read is */
+    private static func states(_ view: JSON?) -> [JSON?] {
+        PROVIDER_ORDER.flatMap { p in ["status", "error_code"].map { view?[p]?[$0] } }
     }
 
     /** The same snapshot, its values said to be the last ones read (the app is quitting) */
@@ -147,13 +152,23 @@ public struct WidgetSnapshot: Equatable {
         return s
     }
 
-    /** Whether the widget would draw the same: the time of the read counts only while it is shown (the values are the last ones) */
+    /** Whether the widget would draw the same: the time of the read counts only while it is shown (the values are the last ones);
+     * the server's number for its data never does (it moves with every save, also when nothing else changed) */
     public func sameShown(as other: WidgetSnapshot) -> Bool {
         var a = self
         var b = other
         if !a.stale { a.readAt = nil }
         if !b.stale { b.readAt = nil }
+        a.view = a.view.map(Self.unnumbered)
+        b.view = b.view.map(Self.unnumbered)
         return a == b
+    }
+
+    /** A view without the server's number for its data */
+    private static func unnumbered(_ view: JSON) -> JSON {
+        guard case .object(var o) = view else { return view }
+        o["data_version"] = nil
+        return .object(o)
     }
 
     public var json: JSON {

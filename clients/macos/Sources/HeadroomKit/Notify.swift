@@ -154,9 +154,13 @@ public struct ReminderRecord: Equatable {
     public var body = ""
     /** Shown already (never again in its cycle) */
     public var fired = false
+    /** Long past its time (the Mac slept) and planned again from a view already planned from: it waits for a new view, which shows it
+     * if it still plans it (and drops it if not) */
+    public var held = false
 
     public init(id: String, kind: String, provider: String, windowId: String, cycle: Double, fireAt: Double, boundary: String?,
-                confirmed: Bool? = true, cancelling: Bool? = nil, title: String = "", body: String = "", fired: Bool = false) {
+                confirmed: Bool? = true, cancelling: Bool? = nil, title: String = "", body: String = "", fired: Bool = false,
+                held: Bool = false) {
         self.id = id
         self.kind = kind
         self.provider = provider
@@ -169,6 +173,7 @@ public struct ReminderRecord: Equatable {
         self.title = title
         self.body = body
         self.fired = fired
+        self.held = held
     }
 
     /** From the state file (or the widget's records): nil when a field it needs isn't there */
@@ -178,7 +183,7 @@ public struct ReminderRecord: Equatable {
               let cycle = o["cycle"]?.number, let fireAt = o["fire_at"]?.number else { return nil }
         self.init(id: id, kind: kind, provider: provider, windowId: windowId, cycle: cycle, fireAt: fireAt, boundary: o["boundary"]?.string,
                   confirmed: o["confirmed"]?.bool, cancelling: o["cancelling"]?.bool, title: o["title"]?.string ?? "",
-                  body: o["body"]?.string ?? "", fired: o["fired"]?.bool ?? false)
+                  body: o["body"]?.string ?? "", fired: o["fired"]?.bool ?? false, held: o["held"]?.bool ?? false)
     }
 
     public var json: JSON {
@@ -189,6 +194,7 @@ public struct ReminderRecord: Equatable {
         ]
         if let confirmed { o["confirmed"] = .bool(confirmed) }
         if let cancelling { o["cancelling"] = .bool(cancelling) }
+        if held { o["held"] = .bool(true) }
         return .object(o)
     }
 }
@@ -401,6 +407,13 @@ public func selectAlerts(_ events: [Event], _ view: View?, _ now: Double, _ tz: 
         guard let v = viewFor(e), let name = e.provider else { return nil }
         return v.provider(name)
     }
+    /** A limit the view shows used up (on its own, or a 5-hour one held by a used-up weekly one): none of it is left, whatever the
+     * event saw before */
+    func usedUpNow(_ e: Event) -> Bool {
+        guard let p = providerOf(e), let id = e.windowId, let w = p.window(id) else { return false }
+        let s = atDisplayTime(w, now, p)
+        return !s.resetPassed && s.w.usedPercent >= 100
+    }
     func stillFull(_ e: Event) -> Bool {
         guard let p = providerOf(e) else { return false }
         return p.mainWindowIds.contains { id in
@@ -462,7 +475,7 @@ public func selectAlerts(_ events: [Event], _ view: View?, _ now: Double, _ tz: 
             }
             push(e, "\(eventPhrase(e)) · usable again")
         } else if soonWarning || (e.kind == "threshold" && e.threshold == 95) {
-            if opts.times || !overall || e.provider == nil || has(warned, e) || limitInBatch(e) || has(limits, e) { continue }
+            if opts.times || !overall || e.provider == nil || has(warned, e) || limitInBatch(e) || has(limits, e) || usedUpNow(e) { continue }
             var text = eventPhrase(e) + back
             if e.kind == "soon" {
                 // The run-out time: the view's forecast now if it has the limit (a forecast that lasts drops the warning), otherwise at
@@ -596,9 +609,9 @@ public struct NotifyState: Equatable {
         ])
     }
 
-    /** The reminders waiting for their time */
+    /** The reminders waiting for their time (not those waiting for a new view) */
     public var planned: [ReminderRecord] {
-        reminders.filter { !$0.fired }
+        reminders.filter { !$0.fired && !$0.held }
     }
 
     /** When the next planned reminder is due */
@@ -607,8 +620,12 @@ public struct NotifyState: Equatable {
     }
 
     /** Takes a new plan: a reminder still planned keeps its identifier (its time follows the plan), one fired is never planned again in
-     * its cycle, one no longer planned goes (a fired one is kept as a record). One for another account is a reminder of its own */
-    public mutating func plan(_ plan: [PlannedReminder], now: Double, gen: String, op: () -> String = randomMark) {
+     * its cycle, one no longer planned goes (a fired one is kept as a record). One for another account is a reminder of its own.
+     * `switched`: whether a reminder's provider has switched accounts since it was planned (its reset is then the other account's).
+     * `fresh`: the plan is from a view not planned from before; one long past its time (the Mac slept) is shown only from one (until
+     * then it is held, so a later plan from the same view doesn't take it for a new one) */
+    public mutating func plan(_ plan: [PlannedReminder], now: Double, gen: String, op: () -> String = randomMark,
+                              switched: (ReminderRecord) -> Bool = { _ in false }, fresh: Bool = true) {
         var used = Set<Int>()
         var out: [ReminderRecord] = []
         for item in plan {
@@ -620,7 +637,13 @@ public struct NotifyState: Equatable {
             if let i = match {
                 used.insert(i)
                 var r = reminders[i]
+                if !r.fired && !fresh && (r.held || r.fireAt <= now - REMINDER_WAIT_MS) {
+                    r.held = true
+                    out.append(r)
+                    continue
+                }
                 if !r.fired {
+                    r.held = false
                     r.windowId = item.windowId
                     r.cycle = item.cycle
                     r.fireAt = item.fireAt
@@ -636,9 +659,15 @@ public struct NotifyState: Equatable {
                                       body: item.body))
         }
         for (i, r) in reminders.enumerated() where !used.contains(i) {
+            // Judged against a new view now: no longer held
+            var r = r
+            r.held = r.held && !fresh
             // One fired stays as a record; a reset reminder due within the last REMINDER_WAIT_MS stays to be shown (it leaves the plan at
-            // its own time); a run-out reminder the plan dropped goes (its forecast eased)
-            if r.fired ? r.fireAt > now - NOTIFY_KEEP_MS : r.kind == "back" && r.fireAt <= now && now - r.fireAt <= REMINDER_WAIT_MS {
+            // its own time), unless it was another account's; a run-out reminder the plan dropped goes (its forecast eased). One held
+            // waits on while the view isn't new
+            if r.fired ? r.fireAt > now - NOTIFY_KEEP_MS
+                : (r.held && !fresh && now - r.fireAt <= NOTIFY_KEEP_MS)
+                    || (r.kind == "back" && r.fireAt <= now && now - r.fireAt <= REMINDER_WAIT_MS && !switched(r)) {
                 out.append(r)
             }
         }
@@ -647,6 +676,14 @@ public struct NotifyState: Equatable {
             out = Array(out.sorted { ($0.fired ? 1 : 0, -$0.fireAt) < ($1.fired ? 1 : 0, -$1.fireAt) }.prefix(KEPT_REMINDERS))
         }
         reminders = out
+    }
+
+    /** At start: a reminder whose time came while the app wasn't running is held for the first view (judged against it, not shown
+     * as it was planned) */
+    public mutating func holdDue(now: Double) {
+        for i in reminders.indices where !reminders[i].fired && reminders[i].fireAt <= now {
+            reminders[i].held = true
+        }
     }
 
     /** Time reminders turned off: the planned ones go (those fired stay, so a reset they told isn't told again) */
@@ -665,9 +702,12 @@ public struct NotifyState: Equatable {
     }
 
     /** Drops the planned reminders more than REMINDER_WAIT_MS past their time (unshown, so not recorded as fired: a Mac asleep through
-     * a run-out never says "~15 min left" hours later), and the fired ones kept long enough. Those still to come stay as they are */
+     * a run-out never says "~15 min left" hours later), and the fired ones kept long enough. Those still to come stay as they are, and
+     * those held wait for a new view (not for ever) */
     public mutating func prune(now: Double) {
-        reminders = reminders.filter { $0.fired ? $0.fireAt > now - NOTIFY_KEEP_MS : now - $0.fireAt <= REMINDER_WAIT_MS }
+        reminders = reminders.filter {
+            $0.fired ? $0.fireAt > now - NOTIFY_KEEP_MS : now - $0.fireAt <= ($0.held ? NOTIFY_KEEP_MS : REMINDER_WAIT_MS)
+        }
     }
 
     /** The planned reminders due now (at most REMINDER_WAIT_MS past their time), marked fired (each is shown once); those overdue
@@ -675,7 +715,7 @@ public struct NotifyState: Equatable {
     public mutating func fireDue(now: Double) -> [ReminderRecord] {
         prune(now: now)
         var due: [ReminderRecord] = []
-        for i in reminders.indices where !reminders[i].fired && reminders[i].fireAt <= now {
+        for i in reminders.indices where !reminders[i].fired && !reminders[i].held && reminders[i].fireAt <= now {
             reminders[i].fired = true
             due.append(reminders[i])
         }
