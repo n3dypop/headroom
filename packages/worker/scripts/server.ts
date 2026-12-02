@@ -194,6 +194,11 @@ function deploy(): string {
   return wrangler(["deploy", ...PROD_ARGS], { capture: true, show: true });
 }
 
+/** The list the TOKENS secret holds or is about to: the one a store left unconfirmed (stored by the next command), else the kept one */
+function knownTokens(): TokenEntry[] | undefined {
+  return existsSync(PENDING) ? readTokenList(readFileSync(PENDING, "utf8"), "tokens.pending.json") : readTokens();
+}
+
 function readTokens(): TokenEntry[] | undefined {
   return existsSync(TOKENS) ? readTokenList(readFileSync(TOKENS, "utf8"), "tokens.local.json") : undefined;
 }
@@ -291,7 +296,8 @@ async function setup(args: string[]): Promise<void> {
   const { devices, account: chosen } = setupArgs(args);
   if (devices.length === 0) throw new Refusal("Name the devices: setup --read <name,…> --write <name,…> [--account <ID>]");
   // The names, and whether the list fits a secret, before anything is made (checked again below with the list then known)
-  checkSecretSize((await makeTokens(devices.filter((d) => !readTokens()?.some((e) => e.name === d.name)), readTokens() ?? [])).list);
+  const known = knownTokens();
+  checkSecretSize((await makeTokens(devices.filter((d) => !known?.some((e) => e.name === d.name)), known ?? [])).list);
 
   // 1. The account and the database. A setup cut short goes on with what it wrote (marked as in progress); a server set up
   // already is left alone
@@ -338,11 +344,10 @@ async function setup(args: string[]): Promise<void> {
     config = setTomlValue(config, "database_id", id, true);
     writeAtomic(PROD, config);
   }
-  // The names are checked before anything else is made
-  finishPending();
-  const kept = readTokens();
-  const fresh = devices.filter((d) => !kept?.some((e) => e.name === d.name));
-  checkSecretSize((await makeTokens(fresh, kept ?? [])).list);
+  // The names are checked before anything else is made (a list a store left unconfirmed is stored only once the host is known)
+  const before = knownTokens();
+  const fresh = devices.filter((d) => !before?.some((e) => e.name === d.name));
+  checkSecretSize((await makeTokens(fresh, before ?? [])).list);
 
   // 2. The tables. A new database: nothing runs on it yet, so every migration goes before the deploy. A setup cut short after its
   // deploy: its Worker runs on the database, so new migrations go in the order their headers give, as in upgrade
@@ -368,6 +373,9 @@ async function setup(args: string[]): Promise<void> {
     console.log(`Applying after the deploy: ${plan.after.join(", ")}`);
     applyMigrations();
   }
+  // The Worker is this one: a list a store left unconfirmed is stored now
+  finishPending();
+  const kept = readTokens();
 
   // 5, 6. The tokens
   if (kept === undefined && hasSecret(wrangler(["secret", "list", "--format", "json", ...PROD_ARGS], { capture: true }), "TOKENS")) {

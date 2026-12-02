@@ -703,7 +703,7 @@ fn install_from(
     let failed = format!("Couldn't install Headroom {} (see above).", show(v));
     // Whatever came of putting it back, the sure way is the old package (docs/install.md, section 4)
     let sure = format!(
-        "To be sure of the version that runs, run install from the package of Headroom {} you kept",
+        "To be sure of the version that runs, run install from the package of Headroom {} you kept (with Gemini turned on, only after step 3 of docs/install.md, section 4)",
         show(own_version())
     );
     Err(match put_back(home, &previous, aside.as_deref(), &new) {
