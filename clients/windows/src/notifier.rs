@@ -124,7 +124,8 @@ impl Kept {
 
     /** Only what could have been written here, and no more than kept. Of the notifications not shown before the app quit, an
      * alert stays to be shown (unless the widget would no longer tell it); a reminder is not shown as it was but planned again,
-     * so its time, its account and the forecast are judged anew (one past REMINDER_WAIT_MS goes unshown) */
+     * so its time, its account and the forecast are judged anew (one past REMINDER_WAIT_MS goes unshown). So is one whose time came
+     * while the app wasn't running: it waits for the first view, not shown as it was planned */
     fn checked(mut self, now: f64) -> Kept {
         let unshown: HashSet<String> = self
             .waiting
@@ -134,6 +135,8 @@ impl Kept {
         for r in &mut self.reminders {
             if unshown.contains(&r.id) {
                 r.fired = false;
+                r.held = true;
+            } else if !r.fired && r.fire_at <= now {
                 r.held = true;
             }
         }
@@ -1072,6 +1075,38 @@ mod tests {
         assert_eq!((next, shown), (None, false));
         // The first view: judged against it (here still due, the same account)
         let (_, shown) = rec(&mut st, &[], reset + 3.0 * MIN, true, "g");
+        assert!(shown);
+    }
+
+    #[test]
+    fn a_reminder_due_while_the_app_was_closed_waits_for_a_view() {
+        let item = planned("runout", "five_hour", NOW + 100.0 * MIN, NOW);
+        let mut st = state();
+        rec(
+            &mut st,
+            std::slice::from_ref(&item),
+            NOW - 2.0 * MIN,
+            true,
+            "g",
+        );
+        // The app quit before its time and starts again after it: not shown as planned before a view is read
+        let k: Kept = serde_json::from_value(serde_json::to_value(&st.kept).unwrap()).unwrap();
+        let mut st = State {
+            kept: k.checked(NOW + 8.0 * MIN),
+            ..state()
+        };
+        let (next, shown) = reconcile(&mut st, None, NOW + 8.0 * MIN, true, "g", &|_| false, true);
+        assert_eq!((next, shown), (None, false));
+        // The first view still plans it: shown now, worded from that view
+        let mut now = item.clone();
+        now.fire_at = NOW + 9.0 * MIN;
+        let (_, shown) = rec(
+            &mut st,
+            std::slice::from_ref(&now),
+            NOW + 9.0 * MIN,
+            true,
+            "g",
+        );
         assert!(shown);
     }
 

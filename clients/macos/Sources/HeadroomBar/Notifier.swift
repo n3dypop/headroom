@@ -57,6 +57,8 @@ final class Notifier: NSObject {
         if let url = Self.fileURL, let data = try? Data(contentsOf: url) {
             state = NotifyState(json: JSON.parse(data))
             written = state.json
+            // Those whose time came while the app wasn't running wait for the first view
+            state.holdDue(now: Double(nowMs()))
         }
         readAuthorization()
     }

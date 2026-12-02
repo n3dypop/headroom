@@ -262,6 +262,16 @@ final class NotifyTests: XCTestCase {
         woke.plan([runout], now: t - 1000, gen: generationMark(4))
         woke.plan([again], now: t + 12 * 60_000, gen: generationMark(4), fresh: true)
         XCTAssertEqual(woke.fireDue(now: t + 12 * 60_000).count, 1)
+        // Due while the app wasn't running: held for the first view, which shows it if it still plans it
+        var restarted = NotifyState(key: "k")
+        restarted.plan([runout], now: t - 120_000, gen: generationMark(4))
+        restarted.holdDue(now: t + 8 * 60_000)
+        XCTAssertEqual(restarted.fireDue(now: t + 8 * 60_000), [])
+        XCTAssertEqual(restarted.nextFireAt, nil)
+        var first = runout
+        first.fireAt = t + 9 * 60_000
+        restarted.plan([first], now: t + 9 * 60_000, gen: generationMark(4), fresh: true)
+        XCTAssertEqual(restarted.fireDue(now: t + 9 * 60_000).count, 1)
         // A run-out reminder the plan dropped goes, even just due (its forecast eased)
         var eased = NotifyState(key: "k")
         eased.plan([runout], now: t - 1000, gen: generationMark(4))

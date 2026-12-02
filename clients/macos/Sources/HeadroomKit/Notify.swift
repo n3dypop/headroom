@@ -675,6 +675,14 @@ public struct NotifyState: Equatable {
         reminders = out
     }
 
+    /** At start: a reminder whose time came while the app wasn't running is held for the first view (judged against it, not shown
+     * as it was planned) */
+    public mutating func holdDue(now: Double) {
+        for i in reminders.indices where !reminders[i].fired && reminders[i].fireAt <= now {
+            reminders[i].held = true
+        }
+    }
+
     /** Time reminders turned off: the planned ones go (those fired stay, so a reset they told isn't told again) */
     public mutating func dropPlanned(now: Double) {
         reminders = reminders.filter { $0.fired && $0.fireAt > now - NOTIFY_KEEP_MS }
