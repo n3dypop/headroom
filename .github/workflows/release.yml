@@ -1,6 +1,8 @@
 # Builds the release packages when a version tag (v<version>) is pushed, and attaches them to a draft release: the agent for
 # Windows and macOS, the desktop clients for Windows and macOS (previews), and the iPhone widget (Headroom.js for Scriptable).
-# The draft is reviewed and published by hand.
+# Every checksum record is signed with the release signing key (the release-signing environment's RELEASE_SIGNING_KEY), and the
+# signature must verify with release-signing.pub.pem, the public key the desktop apps carry. The draft is reviewed and published
+# by hand.
 name: Release
 
 on:
@@ -65,6 +67,7 @@ jobs:
           subject-path: |
             dist/headroom-${{ needs.version.outputs.version }}-windows-x64.zip
             dist/headroom-desktop-${{ needs.version.outputs.version }}-windows-x64.zip
+            dist/headroom-desktop-${{ needs.version.outputs.version }}-windows-x64.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
@@ -73,6 +76,8 @@ jobs:
             dist/headroom-${{ needs.version.outputs.version }}-windows-x64.zip.sha256
             dist/headroom-desktop-${{ needs.version.outputs.version }}-windows-x64.zip
             dist/headroom-desktop-${{ needs.version.outputs.version }}-windows-x64.zip.sha256
+            dist/headroom-desktop-${{ needs.version.outputs.version }}-windows-x64.exe
+            dist/headroom-desktop-${{ needs.version.outputs.version }}-windows-x64.exe.sha256
           if-no-files-found: error
 
   macos:
@@ -145,6 +150,8 @@ jobs:
     name: Draft release
     needs: [version, windows, macos, scriptable]
     runs-on: ubuntu-latest
+    # Holds the signing key; only version tags may use it
+    environment: release-signing
     permissions:
       contents: write
     env:
@@ -153,6 +160,11 @@ jobs:
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: release-signing.pub.pem
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows
@@ -170,7 +182,8 @@ jobs:
         run: |
           ls -l
           for archive in "headroom-$VERSION-windows-x64.zip" "headroom-$VERSION-macos-arm64.tar.gz" \
-            "headroom-desktop-$VERSION-windows-x64.zip" "headroom-desktop-$VERSION-macos-arm64.tar.gz" "Headroom.js"; do
+            "headroom-desktop-$VERSION-windows-x64.zip" "headroom-desktop-$VERSION-windows-x64.exe" \
+            "headroom-desktop-$VERSION-macos-arm64.tar.gz" "Headroom.js"; do
             test -f "$archive" || { echo "missing $archive" >&2; exit 1; }
             test -f "$archive.sha256" || { echo "missing $archive.sha256" >&2; exit 1; }
             # The checksum file that will be published must be byte for byte the record computed from the archive here
@@ -182,8 +195,33 @@ jobs:
               echo "$archive.sha256 is not exactly the record for $archive" >&2
               exit 1
             fi
+            # The program the app downloads: its record exactly as the app builds it (no final newline)
+            if [ "$archive" = "headroom-desktop-$VERSION-windows-x64.exe" ] && ! cmp -s "$archive.sha256" expected.tmp; then
+              echo "$archive.sha256 must have no final newline" >&2
+              exit 1
+            fi
             rm expected.tmp expected-nl.tmp
             sha256sum -c "$archive.sha256"
+          done
+      - name: Sign the checksum records
+        working-directory: dist
+        env:
+          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$SIGNING_KEY" ]; then
+            echo "RELEASE_SIGNING_KEY is not set in the release-signing environment" >&2
+            exit 1
+          fi
+          key="$RUNNER_TEMP/release-signing.pem"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$SIGNING_KEY" > "$key")
+          for record in *.sha256; do
+            openssl dgst -sha256 -sign "$key" -out "$record.sig" "$record"
+          done
+          rm -f "$key"
+          # Each signature must verify with the public key the apps carry
+          for record in *.sha256; do
+            openssl dgst -sha256 -verify ../release-signing.pub.pem -signature "$record.sig" "$record"
           done
       - name: The tag must still point at the built commit
         run: |
@@ -207,11 +245,19 @@ jobs:
             --notes "Built by the Release workflow from $TAG ($GITHUB_SHA). Review the notes before publishing." \
             "dist/headroom-$VERSION-windows-x64.zip" \
             "dist/headroom-$VERSION-windows-x64.zip.sha256" \
+            "dist/headroom-$VERSION-windows-x64.zip.sha256.sig" \
             "dist/headroom-$VERSION-macos-arm64.tar.gz" \
             "dist/headroom-$VERSION-macos-arm64.tar.gz.sha256" \
+            "dist/headroom-$VERSION-macos-arm64.tar.gz.sha256.sig" \
             "dist/headroom-desktop-$VERSION-windows-x64.zip" \
             "dist/headroom-desktop-$VERSION-windows-x64.zip.sha256" \
+            "dist/headroom-desktop-$VERSION-windows-x64.zip.sha256.sig" \
+            "dist/headroom-desktop-$VERSION-windows-x64.exe" \
+            "dist/headroom-desktop-$VERSION-windows-x64.exe.sha256" \
+            "dist/headroom-desktop-$VERSION-windows-x64.exe.sha256.sig" \
             "dist/headroom-desktop-$VERSION-macos-arm64.tar.gz" \
             "dist/headroom-desktop-$VERSION-macos-arm64.tar.gz.sha256" \
+            "dist/headroom-desktop-$VERSION-macos-arm64.tar.gz.sha256.sig" \
             "dist/Headroom.js" \
-            "dist/Headroom.js.sha256"
+            "dist/Headroom.js.sha256" \
+            "dist/Headroom.js.sha256.sig"

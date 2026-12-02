@@ -17,6 +17,7 @@ mod prefs;
 mod ringicon;
 mod schedule;
 mod screens;
+mod selfupdate;
 mod server;
 mod settings;
 mod startup;
@@ -534,6 +535,23 @@ pub fn quit() {
     unsafe { PostQuitMessage(0) };
 }
 
+/** Ends with the update's exit code: the watcher starts the app again from the new program */
+static RESTART: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/** A newer version is in this program's place (the window's thread): the app starts again from it. Started by the watcher, it
+ * ends asking the watcher to start it again; started by hand, it starts the new program (which waits for this one to end) and
+ * ends. When the new program couldn't be started, this one goes on (the new one starts next time) */
+pub fn restart_after_update() {
+    let watched = std::env::var_os(keep::KEPT).is_some() && keep::watching();
+    if !watched && !selfupdate::start_new() {
+        return;
+    }
+    RESTART.store(watched, std::sync::atomic::Ordering::SeqCst);
+    notifier::flush();
+    tray::remove();
+    unsafe { PostQuitMessage(0) };
+}
+
 /** What a read brought, applied to the state of the generation it was started in. Whether the view read is the one shown now */
 fn take_result(
     i: &mut Inner,
@@ -654,6 +672,8 @@ fn main() -> windows::core::Result<()> {
         keep::run();
         return Ok(());
     }
+    // Started from a newer version by the copy before it (started by hand): that copy ends first
+    selfupdate::wait_for_the_copy_before();
     unsafe {
         // One notch per sign-in
         let _single = CreateMutexW(None, true, w!("Local\\HeadroomDesktop"))?;
@@ -693,6 +713,8 @@ fn main() -> windows::core::Result<()> {
     let pinned = std::env::var_os("HEADROOM_DESKTOP_OPEN").is_some();
     // A Run value from an earlier version gets the restart after a crash (before Settings can be opened to change it)
     startup::update();
+    // What an update renamed aside
+    selfupdate::clean_up();
     tray::create()?;
     // The update check, when chosen and a day has passed since the last
     update::tick(false);
@@ -721,6 +743,9 @@ fn main() -> windows::core::Result<()> {
         }
     }
     tray::remove();
+    if RESTART.load(std::sync::atomic::Ordering::SeqCst) {
+        std::process::exit(selfupdate::RESTART_CODE);
+    }
     Ok(())
 }
 

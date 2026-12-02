@@ -1,0 +1,453 @@
+//! Installing a newer version when Update to vX.Y.Z is chosen in the tray's menu (never on its own). The release's program is
+//! downloaded from GitHub into memory, and is used only when the release's signature over its checksum record
+//! ("<sha256>  headroom-desktop-<version>-windows-x64.exe") verifies with the public key built in here: a file changed on the way,
+//! or another version's, is refused. Then it takes this program's place: this one is renamed aside (Windows lets a running program
+//! be renamed, not overwritten), the new one is put under its name, and the app starts again from it. What was renamed aside is
+//! deleted at the next start. The download carries nothing about the user, their server or their token, and the addresses are
+//! built here from the checked version, never taken from an answer.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use windows::Win32::Security::Cryptography::{
+    BCryptDestroyKey, BCryptHash, BCryptImportKeyPair, BCryptVerifySignature,
+    BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALG_HANDLE, BCRYPT_ECDSA_PUBLIC_P256_MAGIC,
+    BCRYPT_FLAGS, BCRYPT_KEY_HANDLE, BCRYPT_SHA256_ALG_HANDLE,
+};
+
+const DOWNLOAD: &str = "https://github.com/n3dypop/headroom/releases/download/";
+/** The program is a few megabytes */
+const MAX_EXE_BYTES: u64 = 64 * 1024 * 1024;
+/** A signature is about 72 bytes */
+const MAX_SIG_BYTES: u64 = 1024;
+/** The release signing key's public half (P-256: X, then Y), as in release-signing.pub.pem at the repository's root */
+const PUBLIC_KEY: [u8; 64] = [0; 64];
+/** The app's exit code asking the watcher (started at sign-in) to start it again at once, from the program now in its place */
+pub const RESTART_CODE: i32 = 75;
+/** Set for the copy started from the new program by one started by hand: the process id of the copy to wait for */
+pub const AFTER: &str = "HEADROOM_DESKTOP_AFTER";
+
+/** The release's program for a version tag vX.Y.Z (None for any other tag) */
+pub fn asset_name(tag: &str) -> Option<String> {
+    let (a, b, c) = crate::update::parse_tag(tag)?;
+    Some(format!("headroom-desktop-{a}.{b}.{c}-windows-x64.exe"))
+}
+
+/** The checksum record the release signs: the SHA-256 in lowercase hex, two spaces, and the file's name */
+pub fn record(digest: &[u8; 32], name: &str) -> String {
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{hex}  {name}")
+}
+
+/** SHA-256, from Windows' own cryptography */
+pub fn sha256(data: &[u8]) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) }
+        .is_ok()
+        .then_some(out)
+}
+
+/** An ECDSA signature in DER (SEQUENCE of the INTEGERs r and s, as OpenSSL writes it) as r then s, 32 bytes each. Anything
+ * else, or anything after it, is refused */
+pub fn der_to_raw(der: &[u8]) -> Option<[u8; 64]> {
+    let (&tag, rest) = der.split_first()?;
+    let (&len, body) = rest.split_first()?;
+    if tag != 0x30 || len >= 0x80 || body.len() != len as usize {
+        return None;
+    }
+    let mut out = [0u8; 64];
+    let mut at = body;
+    for half in out.chunks_mut(32) {
+        let (&t, rest) = at.split_first()?;
+        let (&n, rest) = rest.split_first()?;
+        let n = n as usize;
+        if t != 0x02 || n == 0 || n > 33 || rest.len() < n {
+            return None;
+        }
+        let (int, next) = rest.split_at(n);
+        // Positive and in its shortest form: a leading zero only before a byte with the top bit set
+        if int[0] & 0x80 != 0 || (n > 1 && int[0] == 0 && int[1] & 0x80 == 0) {
+            return None;
+        }
+        let int = if n == 33 {
+            if int[0] != 0 {
+                return None;
+            }
+            &int[1..]
+        } else {
+            int
+        };
+        half[32 - int.len()..].copy_from_slice(int);
+        at = next;
+    }
+    at.is_empty().then_some(out)
+}
+
+/** Whether `der` is the signature of `message` by the P-256 key `key` (X, then Y), with SHA-256 */
+pub fn verify(key: &[u8; 64], message: &[u8], der: &[u8]) -> bool {
+    let (Some(sig), Some(hash)) = (der_to_raw(der), sha256(message)) else {
+        return false;
+    };
+    let mut blob = Vec::with_capacity(72);
+    blob.extend(BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
+    blob.extend(32u32.to_le_bytes());
+    blob.extend(key);
+    unsafe {
+        let mut handle = BCRYPT_KEY_HANDLE::default();
+        if BCryptImportKeyPair(
+            BCRYPT_ECDSA_P256_ALG_HANDLE,
+            None,
+            BCRYPT_ECCPUBLIC_BLOB,
+            &mut handle,
+            &blob,
+            0,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let ok = BCryptVerifySignature(handle, None, &hash, &sig, BCRYPT_FLAGS(0)).is_ok();
+        let _ = BCryptDestroyKey(handle);
+        ok
+    }
+}
+
+/** Whether a download is the release's program `name`: its signed record verifies with `key`, and it is an x64 program */
+pub fn genuine(key: &[u8; 64], name: &str, exe: &[u8], sig: &[u8]) -> bool {
+    let Some(digest) = sha256(exe) else {
+        return false;
+    };
+    verify(key, record(&digest, name).as_bytes(), sig) && is_x64_program(exe)
+}
+
+/** A Windows program for x64 (PE, machine 0x8664) */
+fn is_x64_program(exe: &[u8]) -> bool {
+    let at = |i: usize, n: usize| exe.get(i..i + n);
+    let Some(pe) = at(0x3c, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+    else {
+        return false;
+    };
+    exe.starts_with(b"MZ")
+        && at(pe, 4) == Some(b"PE\0\0".as_slice())
+        && at(pe + 4, 2) == Some([0x64, 0x86].as_slice())
+}
+
+/** Why an update couldn't be installed, said in the notification */
+#[derive(Debug, PartialEq)]
+pub enum Failed {
+    Download,
+    Signature,
+    Folder,
+}
+
+impl Failed {
+    pub fn says(&self) -> &'static str {
+        match self {
+            Failed::Download => "It couldn't be downloaded.",
+            Failed::Signature => {
+                "The download didn't carry the release's signature, so it wasn't used."
+            }
+            Failed::Folder => "The folder Headroom runs from can't be written to.",
+        }
+    }
+}
+
+/** One GET from GitHub's release downloads (which send it on to their file host), at most `max` bytes */
+fn download(url: &str, max: u64) -> Option<Vec<u8>> {
+    use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::NativeTls)
+        .root_certs(RootCerts::PlatformVerifier)
+        .build();
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(tls)
+        .https_only(true)
+        .max_redirects(5)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(300)))
+        .build()
+        .into();
+    let response = agent
+        .get(url)
+        .header("User-Agent", "headroom-desktop")
+        .call()
+        .ok()?;
+    if response.status().as_u16() != 200 {
+        return None;
+    }
+    response
+        .into_body()
+        .with_config()
+        .limit(max)
+        .read_to_vec()
+        .ok()
+}
+
+/** A name beside `exe` for this program renamed aside: `<name>.<ms>.old` */
+fn aside(exe: &Path, ms: u64) -> Option<PathBuf> {
+    let name = exe.file_name()?.to_str()?;
+    Some(exe.with_file_name(format!("{name}.{ms}.old")))
+}
+
+/** Whether `file` is one of `exe`'s copies renamed aside */
+fn is_aside(exe_name: &str, file: &str) -> bool {
+    file.strip_prefix(exe_name)
+        .and_then(|r| r.strip_prefix('.'))
+        .and_then(|r| r.strip_suffix(".old"))
+        .is_some_and(|ms| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/** Puts `new` in `exe`'s place: written beside it, `exe` renamed aside, then the new one renamed to its name (put back on a
+ * failure) */
+fn replace(exe: &Path, new: &[u8], ms: u64) -> Result<(), Failed> {
+    use std::io::Write;
+    let name = exe
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or(Failed::Folder)?;
+    let staged = exe.with_file_name(format!("{name}.new"));
+    let old = aside(exe, ms).ok_or(Failed::Folder)?;
+    let written = (|| {
+        let mut f = std::fs::File::create(&staged)?;
+        f.write_all(new)?;
+        f.sync_all()
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(Failed::Folder);
+    }
+    if std::fs::rename(exe, &old).is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(Failed::Folder);
+    }
+    if std::fs::rename(&staged, exe).is_err() {
+        let _ = std::fs::rename(&old, exe);
+        let _ = std::fs::remove_file(&staged);
+        return Err(Failed::Folder);
+    }
+    Ok(())
+}
+
+/** Downloads version `tag`, checks it, and puts it in this program's place (run off the window's thread) */
+pub fn install(tag: &str) -> Result<(), Failed> {
+    let name = asset_name(tag).ok_or(Failed::Download)?;
+    let exe =
+        download(&format!("{DOWNLOAD}{tag}/{name}"), MAX_EXE_BYTES).ok_or(Failed::Download)?;
+    let sig = download(&format!("{DOWNLOAD}{tag}/{name}.sha256.sig"), MAX_SIG_BYTES)
+        .ok_or(Failed::Download)?;
+    if !genuine(&PUBLIC_KEY, &name, &exe, &sig) {
+        return Err(Failed::Signature);
+    }
+    let path = std::env::current_exe().map_err(|_| Failed::Folder)?;
+    replace(&path, &exe, crate::now_ms() as u64)
+}
+
+/** At the start: this program's copies renamed aside by an update, and one left half written, are deleted (one still running,
+ * as the watcher started at sign-in before the update, stays until a later start) */
+pub fn clean_up() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    // One left half written (the app ended while it was being written)
+    let _ = std::fs::remove_file(exe.with_file_name(format!("{name}.new")));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        if e.file_name().to_str().is_some_and(|f| is_aside(name, f)) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/** Started from the new program by a copy started by hand: waits (at most 15 s) for that copy to end, so this one can take the
+ * one-per-sign-in lock */
+pub fn wait_for_the_copy_before() {
+    let Some(pid) = std::env::var(AFTER)
+        .ok()
+        .and_then(|p| p.parse::<u32>().ok())
+    else {
+        return;
+    };
+    // Not passed on to what this copy starts
+    std::env::remove_var(AFTER);
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            let _ = WaitForSingleObject(h, 15_000);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+/** Starts the new program (now under this one's name) for a copy started by hand; it waits for this one to end */
+pub fn start_new() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    std::process::Command::new(exe)
+        .env(AFTER, std::process::id().to_string())
+        .spawn()
+        .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /** A key made for these tests only (its private half was thrown away), and a signature OpenSSL made with it
+     * (`openssl dgst -sha256 -sign`) over the record of the bytes "test exe" named as version 9.9.9's program */
+    fn fixture() -> ([u8; 64], Vec<u8>, String) {
+        let key: [u8; 64] = hex("96838cceec0685c1d71662080707c3b7afa89eaee8c3baeadffecc43e0bb430c7f6da345f289cba2c2d0cbf6d2f459e25ac3578d894d0fc74280b312a6a1ce08")
+            .try_into()
+            .unwrap();
+        let sig = hex("3046022100ac5110323c68f6298178385fa071a60887be07a85a38cf392a94c7be87ebbe23022100cd1c94028d9e615de6dd4ed5549a2554ac8309108b2e723d5618b8797aef1010");
+        (key, sig, asset_name("v9.9.9").unwrap())
+    }
+
+    #[test]
+    fn the_programs_name_is_built_from_the_version_only() {
+        assert_eq!(
+            asset_name("v0.3.2").as_deref(),
+            Some("headroom-desktop-0.3.2-windows-x64.exe")
+        );
+        for bad in ["0.3.2", "v0.3", "v0.3.2/../x", "v0.3.2-rc1", ""] {
+            assert_eq!(asset_name(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn sha256_is_windows_own() {
+        let d = sha256(b"abc").unwrap();
+        assert_eq!(
+            record(&d, "f"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  f"
+        );
+    }
+
+    #[test]
+    fn a_signature_by_openssl_verifies_only_for_its_record() {
+        let (key, sig, name) = fixture();
+        let digest = sha256(b"test exe").unwrap();
+        let rec = record(&digest, &name);
+        assert_eq!(
+            rec,
+            "2af5a3454debc7ecbe934ba0ac5ab116a15f6573e292b8e671938b63b08489fc  headroom-desktop-9.9.9-windows-x64.exe"
+        );
+        assert!(verify(&key, rec.as_bytes(), &sig));
+        // Another file, another version's name, a final newline: refused
+        let other = record(&sha256(b"test exf").unwrap(), &name);
+        assert!(!verify(&key, other.as_bytes(), &sig));
+        let older = record(&digest, &asset_name("v9.9.8").unwrap());
+        assert!(!verify(&key, older.as_bytes(), &sig));
+        assert!(!verify(&key, format!("{rec}\n").as_bytes(), &sig));
+        // A changed signature, or bytes after it: refused
+        let mut changed = sig.clone();
+        changed[10] ^= 1;
+        assert!(!verify(&key, rec.as_bytes(), &changed));
+        let mut longer = sig.clone();
+        longer.push(0);
+        assert!(!verify(&key, rec.as_bytes(), &longer));
+        // Another key: refused
+        let mut other_key = key;
+        other_key[63] ^= 1;
+        assert!(!verify(&other_key, rec.as_bytes(), &sig));
+        // The key built in is not the test key
+        assert_ne!(PUBLIC_KEY, key);
+    }
+
+    #[test]
+    fn a_download_must_also_be_an_x64_program() {
+        let (key, sig, name) = fixture();
+        // The signed bytes "test exe" are no program
+        assert!(!genuine(&key, &name, b"test exe", &sig));
+        let mut exe = vec![0u8; 0x100];
+        exe[..2].copy_from_slice(b"MZ");
+        exe[0x3c] = 0x80;
+        exe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        exe[0x84..0x86].copy_from_slice(&[0x64, 0x86]);
+        assert!(is_x64_program(&exe));
+        exe[0x84] = 0x4c; // x86
+        assert!(!is_x64_program(&exe));
+        exe[0x3c] = 0xff;
+        assert!(!is_x64_program(&exe), "past the end");
+    }
+
+    #[test]
+    fn only_der_signatures_in_their_shortest_form_are_read() {
+        let int = |b: &[u8]| [&[0x02, b.len() as u8][..], b].concat();
+        let seq = |a: &[u8], b: &[u8]| {
+            let body = [a, b].concat();
+            [&[0x30, body.len() as u8][..], &body].concat()
+        };
+        let mut want = [0u8; 64];
+        want[31] = 1;
+        want[63] = 0x80;
+        assert_eq!(der_to_raw(&seq(&int(&[1]), &int(&[0, 0x80]))), Some(want));
+        let full = [0x7f; 32];
+        assert!(der_to_raw(&seq(&int(&full), &int(&full))).is_some());
+        for bad in [
+            seq(&int(&[0, 1]), &int(&[1])),  // a needless leading zero
+            seq(&int(&[0x80]), &int(&[1])),  // negative
+            seq(&int(&[]), &int(&[1])),      // empty
+            seq(&int(&[1; 33]), &int(&[1])), // too long
+            seq(&int(&[1]), &[]),            // one integer
+            [seq(&int(&[1]), &int(&[1])), vec![0]].concat(), // something after
+        ] {
+            assert_eq!(der_to_raw(&bad), None, "{bad:02x?}");
+        }
+    }
+
+    #[test]
+    fn copies_renamed_aside_are_told_apart() {
+        let exe = Path::new(r"C:\x\headroom-desktop.exe");
+        let old = aside(exe, 123).unwrap();
+        assert_eq!(
+            old.file_name().unwrap().to_str(),
+            Some("headroom-desktop.exe.123.old")
+        );
+        assert!(is_aside(
+            "headroom-desktop.exe",
+            "headroom-desktop.exe.123.old"
+        ));
+        for other in [
+            "headroom-desktop.exe",
+            "headroom-desktop.exe.new",
+            "headroom-desktop.exe..old",
+            "headroom-desktop.exe.12a.old",
+            "other.exe.123.old",
+        ] {
+            assert!(!is_aside("headroom-desktop.exe", other), "{other}");
+        }
+    }
+
+    #[test]
+    fn the_new_program_takes_the_place_and_the_old_one_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("headroom-replace-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let exe = dir.join("app.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        replace(&exe, b"new", 7).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("app.exe.7.old")).unwrap(), b"old");
+        assert!(!dir.join("app.exe.new").exists());
+        // It can't be renamed aside (here: it isn't there): nothing is left behind
+        let gone = dir.join("gone.exe");
+        assert_eq!(replace(&gone, b"new", 8), Err(Failed::Folder));
+        assert!(!dir.join("gone.exe.new").exists());
+        assert!(!gone.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

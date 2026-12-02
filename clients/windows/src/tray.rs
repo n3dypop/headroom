@@ -18,12 +18,14 @@ const ID_REFRESH: u32 = 100;
 const ID_SETTINGS: u32 = 101;
 const ID_QUIT: u32 = 102;
 const ID_OPEN: u32 = 103;
-/** A newer version's release page (only while the update check offers one) */
+/** Installs a newer version (only while the update check offers one) */
 const ID_UPDATE: u32 = 104;
 /** The provider lines' ids (shown dimmed: they only read out) */
 const ID_LINES: u32 = 200;
 /** A notification is waiting to be shown */
 const WM_APP_NOTIFY: u32 = WM_APP + 6;
+/** An update is in place: the app starts again from it */
+const WM_APP_RESTART: u32 = WM_APP + 7;
 /** The next time reminder's time */
 const T_REMIND: usize = 1;
 /** A balloon Windows never said it closed (in quiet hours it isn't shown) is taken as closed after this */
@@ -190,6 +192,21 @@ pub fn post_notify() {
     }
 }
 
+/** Tells the tray's window (from any thread) that an update is in place */
+pub fn post_restart() {
+    let h = HWND_VALUE.load(Ordering::SeqCst);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(h as *mut _)),
+                WM_APP_RESTART,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
 /** The time reminders' timer: set for `ms` from now, or stopped (None). The window's thread only */
 pub fn remind_in(ms: Option<f64>) {
     let Some(hwnd) = TRAY.with(|t| t.try_borrow().ok().and_then(|t| t.as_ref().map(|s| s.hwnd)))
@@ -305,16 +322,20 @@ fn show_menu(hwnd: HWND) {
             .unwrap_or_default()
     });
     let update = crate::update::menu_version();
+    let installing = crate::update::installing();
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        if let Some(v) = &update {
-            let text: Vec<u16> = format!("Update to {v}…")
-                .encode_utf16()
-                .chain([0])
-                .collect();
+        // While one is installed: dimmed, saying so
+        let item = match (&installing, &update) {
+            (Some(v), _) => Some((format!("Updating to {v}…"), MF_STRING | MF_GRAYED)),
+            (None, Some(v)) => Some((format!("Update to {v}"), MF_STRING)),
+            (None, None) => None,
+        };
+        if let Some((text, flags)) = item {
+            let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
             let _ = AppendMenuW(
                 menu,
-                MF_STRING,
+                flags,
                 ID_UPDATE as usize,
                 windows::core::PCWSTR(text.as_ptr()),
             );
@@ -357,7 +378,7 @@ fn show_menu(hwnd: HWND) {
             ID_OPEN => crate::settings::open_overview(),
             ID_SETTINGS => crate::settings::open(),
             ID_QUIT => crate::quit(),
-            ID_UPDATE => crate::update::open_release(),
+            ID_UPDATE => crate::update::install_offered(),
             _ => {}
         }
     }
@@ -392,6 +413,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
     }
     if msg == WM_APP_NOTIFY {
         pump();
+        return LRESULT(0);
+    }
+    if msg == WM_APP_RESTART {
+        crate::restart_after_update();
         return LRESULT(0);
     }
     if msg == WM_TIMER && wp.0 == T_REMIND {

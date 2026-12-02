@@ -181,6 +181,12 @@ Packages are published on the [Releases page](https://github.com/n3dypop/headroo
 gh attestation verify <file> --repo n3dypop/headroom --signer-workflow n3dypop/headroom/.github/workflows/release.yml --source-ref refs/tags/v<version>
 ```
 
+Releases after 0.3.1 also sign each `.sha256` file with the release signing key, in a `.sha256.sig` file next to it. Its public key is [`release-signing.pub.pem`](../release-signing.pub.pem) at the repository's root (the Windows desktop client carries the same key, to check its own updates). To check a signature with OpenSSL, then the package against its `.sha256` file:
+
+```bash
+openssl dgst -sha256 -verify release-signing.pub.pem -signature <file>.sha256.sig <file>.sha256
+```
+
 In the steps below, set `V` to the version you install (for example `0.3.1`).
 
 Always download and extract into a new, empty folder. An older package you keep for rollback must not be overwritten, even one with the same version.
@@ -555,8 +561,13 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      abnormally (a crash, or ended from Task Manager) it starts again after a short wait, at most 5 times in 30 minutes. **Quit
      Headroom** ends it for the session. **Check for new versions** is off unless you turn it on: then Headroom asks GitHub once a
      day which release is the newest (also right after you turn it on, unless it asked less than an hour before; the request
-     carries nothing about you, your server or your token), tells you once when a newer one is out, and puts **Update to vX.Y.Z…** at the top of the tray menu, which opens that release's page. What it knows is
-     kept in `update.json` beside the settings.
+     carries nothing about you, your server or your token), tells you once when a newer one is out (a click on that notification opens the release's page), and puts **Update to vX.Y.Z** at
+     the top of the tray menu. Choosing it installs that version: Headroom downloads the release's program, uses it only if the
+     release's signature on it checks out (a file changed on the way, or another version's, is refused), puts it in place of its own
+     program (the one before is renamed aside, and deleted at a later start) and starts again from it. The folder Headroom runs from
+     must be one you can write to (not under Program Files). When it can't install, a notification says why, and a click on it opens
+     the release's page. Only the program is replaced, not the README or docs from the package. The first version that can update
+     itself (after 0.3.1) is installed by hand. What it knows is kept in `update.json` beside the settings.
    - **The last values:** Headroom keeps the last view it read in `view-cache.json` beside its settings (the server's address, when
      it was saved and the view as the server sent it; never the token). At the next start it shows those values at once, for the
      same server only, under the widget's note (**⚠︎ Can't update · data from 25m ago**) until a read works. Showing them never

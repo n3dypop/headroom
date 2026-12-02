@@ -1,6 +1,7 @@
 //! The update notice (off unless chosen in Settings > Behavior): once a day it asks GitHub which release is the newest (also when
 //! the switch is turned on, unless it asked less than an hour before), and when it is newer than this one, tells it once (a
-//! notification, recorded once Windows showed it; never an older version than one told) and offers it at the top of the tray's menu. The request is its own:
+//! notification, recorded once Windows showed it; never an older version than one told) and offers it at the top of the tray's menu,
+//! where choosing it installs it (see selfupdate.rs; a click on the notification opens its release page). The request is its own:
 //! https only, no redirects, a small body, a generic User-Agent and nothing about the user, their server or their token. The page
 //! opened is built here from the checked version, never taken from the answer. What it knows is kept in update.json beside the
 //! settings (when it last asked, the newest version seen, the version already told), written when it changes.
@@ -121,6 +122,8 @@ pub fn offered(k: &Kept, own: Version) -> Option<String> {
 
 struct State {
     kept: Kept,
+    /** The version being installed (Update chosen in the tray's menu) */
+    installing: Option<String>,
     /** The notification waiting to be shown (version, title, body) */
     waiting: Option<(String, String, String)>,
     /** The version of the notification last handed to the tray */
@@ -172,6 +175,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let mut s = lock();
     let st = s.get_or_insert_with(|| State {
         kept: load(),
+        installing: None,
         waiting: None,
         shown: None,
     });
@@ -211,7 +215,7 @@ pub fn tick(just_on: bool) {
                 st.waiting = Some((
                     t.clone(),
                     format!("Headroom {t} is available"),
-                    "Click here, or Update in the tray icon's menu, to open its release page."
+                    "Choose Update in the tray icon's menu to install it, or click here to open its release page."
                         .to_string(),
                 ));
             }
@@ -268,6 +272,46 @@ pub fn menu_version() -> Option<String> {
         return None;
     }
     with(|st| offered(&st.kept, own()))
+}
+
+/** The version being installed, if any (the tray's menu shows it, dimmed) */
+pub fn installing() -> Option<String> {
+    with(|st| st.installing.clone())
+}
+
+/** Update chosen in the tray's menu: installs the version offered, off the window's thread. Once it is in place the app starts
+ * again from it; when it couldn't be, a notification says why (a click on it opens the release page) */
+pub fn install_offered() {
+    let Some(tag) = menu_version() else {
+        return;
+    };
+    let start = with(|st| {
+        if st.installing.is_some() {
+            return false;
+        }
+        st.installing = Some(tag.clone());
+        true
+    });
+    if !start {
+        return;
+    }
+    std::thread::spawn(move || {
+        let result = crate::selfupdate::install(&tag);
+        with(|st| {
+            st.installing = None;
+            if let Err(f) = &result {
+                st.waiting = Some((
+                    tag.clone(),
+                    format!("Couldn't update to Headroom {tag}"),
+                    format!("{} Click here to open its release page.", f.says()),
+                ));
+            }
+        });
+        match result {
+            Ok(()) => crate::tray::post_restart(),
+            Err(_) => crate::tray::post_notify(),
+        }
+    });
 }
 
 /** Opens the release page of the version offered, in the default browser */
