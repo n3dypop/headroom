@@ -52,8 +52,9 @@ struct Timed {
     title: String,
     #[serde(default)]
     body: String,
-    /** Not shown before the app quit and planned again: held until a view is read (it is judged against that view) */
-    #[serde(skip)]
+    /** Waits for a new view before it may be shown: one not shown before the app quit (planned again), or one whose time passed
+     * long ago (the PC slept). A new view that still plans it shows it, worded from that view; one that no longer does drops it */
+    #[serde(default)]
     held: bool,
 }
 
@@ -136,7 +137,15 @@ impl Kept {
                 r.held = true;
             }
         }
-        // A warning ("~15 min left") is not shown later as it was worded: only what happened (a limit reached, a reset, a stop)
+        // A warning ("~15 min left") is not shown later as it was worded: only what happened (a limit reached, a reset, a stop), the
+        // words for those alone where a notification had both
+        for n in &mut self.waiting {
+            if n.warning {
+                if let Some((title, body)) = n.facts.take() {
+                    (n.title, n.body, n.warning) = (title, body, false);
+                }
+            }
+        }
         self.waiting.retain(|n| {
             n.alert
                 && !n.warning
@@ -178,6 +187,9 @@ pub struct Notice {
     /** An alert that warns of what is to come (its words hold only now) */
     #[serde(default)]
     warning: bool,
+    /** For one that also tells what happened: the words of that alone (title, body), shown instead after a restart */
+    #[serde(default)]
+    facts: Option<(String, String)>,
 }
 
 struct State {
@@ -363,8 +375,16 @@ fn keep_waiting(st: &mut State, alerts: bool, reminders: bool) {
         .retain(|n| if n.alert { alerts } else { reminders });
 }
 
-/** Queues a notification: an alert (`reminder` None; `warning` when it warns of what is to come) or a time reminder's */
-fn show(st: &mut State, reminder: Option<String>, warning: bool, title: String, body: String) {
+/** Queues a notification: an alert (`reminder` None; `warning` when it warns of what is to come, with `facts` the words of what
+ * else it tells) or a time reminder's */
+fn show(
+    st: &mut State,
+    reminder: Option<String>,
+    warning: bool,
+    facts: Option<(String, String)>,
+    title: String,
+    body: String,
+) {
     if st.kept.waiting.len() < MAX_WAITING {
         st.kept.waiting.push_back(Notice {
             alert: reminder.is_none(),
@@ -373,6 +393,7 @@ fn show(st: &mut State, reminder: Option<String>, warning: bool, title: String, 
             at: crate::now_ms() as f64,
             reminder,
             warning,
+            facts,
         });
     }
 }
@@ -483,13 +504,22 @@ fn take_events(
         },
     );
     let notes = alert_notifications(&picked.alerts);
-    // The warnings among them (told once per cycle, as "warned")
+    // The warnings among them (told once per cycle, as "warned"), and the notifications of the rest alone (kept with a notification
+    // that has both, for after a restart)
+    let is_warning = |a: &crate::notify::Alert| a.mark.as_ref().is_some_and(|m| m.list == "warned");
     let warnings: Vec<f64> = picked
         .alerts
         .iter()
-        .filter(|a| a.mark.as_ref().is_some_and(|m| m.list == "warned"))
+        .filter(|a| is_warning(a))
         .map(|a| a.seq)
         .collect();
+    let facts: Vec<crate::notify::Alert> = picked
+        .alerts
+        .iter()
+        .filter(|a| !is_warning(a))
+        .cloned()
+        .collect();
+    let fact_notes = alert_notifications(&facts);
     st.kept.told = picked.told;
     for list in [&mut st.kept.told.limits, &mut st.kept.told.warned] {
         let from = list.len().saturating_sub(KEPT_MARKS);
@@ -518,7 +548,11 @@ fn take_events(
     st.kept.cursor = Some(wait.map_or(last, |n| after.max(n - 1)));
     for n in &notes {
         let warning = n.seqs.iter().any(|s| warnings.contains(s));
-        show(st, None, warning, n.title.clone(), n.body.clone());
+        let rest = warning
+            .then(|| fact_notes.iter().find(|f| f.provider == n.provider))
+            .flatten()
+            .map(|f| (f.title.clone(), f.body.clone()));
+        show(st, None, warning, rest, n.title.clone(), n.body.clone());
     }
     !notes.is_empty()
 }
@@ -659,8 +693,12 @@ fn reconcile(
             Some(i) => {
                 used[i] = true;
                 let r = &prev[i];
-                // Long past its time: planned again only from a new view, and never one held from before the app quit
-                if !r.fired && r.fire_at <= now - REMINDER_WAIT_MS && (!fresh || r.held) {
+                // Waiting for a new view (held, or long past its time) and this isn't one: it waits on, as it was
+                if !r.fired && !fresh && (r.held || r.fire_at <= now - REMINDER_WAIT_MS) {
+                    out.push(Timed {
+                        held: true,
+                        ..r.clone()
+                    });
                     continue;
                 }
                 out.push(if r.fired {
@@ -681,22 +719,27 @@ fn reconcile(
             r.fire_at > now - NOTIFY_KEEP_MS
         } else if !on {
             false
-        } else if plan.is_none() {
+        } else if plan.is_none() || (r.held && !fresh) {
+            // No view yet, or one held and this view isn't new: as it was
             true
         } else {
             // A run-out reminder no longer planned is not shown (the forecast eased), nor another account's reset
             r.kind == "back" && due && !switched(&r)
         };
         if keep {
-            // Judged against a view now: no longer held
+            // Judged against a new view now: no longer held
             out.push(Timed {
-                held: r.held && plan.is_none(),
+                held: r.held && !r.fired && (plan.is_none() || !fresh),
                 ..r
             });
         }
     }
-    // Too late to be shown: dropped, not counted as shown
-    out.retain(|r| r.fired || r.fire_at > now - REMINDER_WAIT_MS);
+    // Too late to be shown: dropped, not counted as shown (one held waits for a new view, but not for ever)
+    out.retain(|r| {
+        r.fired
+            || r.fire_at > now - REMINDER_WAIT_MS
+            || (r.held && r.fire_at > now - NOTIFY_KEEP_MS)
+    });
     let mut shown = false;
     for r in out
         .iter_mut()
@@ -708,6 +751,7 @@ fn reconcile(
             st,
             Some(r.id.clone()),
             false,
+            None,
             r.title.clone(),
             r.body.clone(),
         );
@@ -743,11 +787,12 @@ mod tests {
     #[test]
     fn a_switch_turned_off_drops_what_of_its_kind_waits() {
         let mut st = state();
-        show(&mut st, None, false, "a".into(), "alert".into());
+        show(&mut st, None, false, None, "a".into(), "alert".into());
         show(
             &mut st,
             Some("x".into()),
             false,
+            None,
             "r".into(),
             "reminder".into(),
         );
@@ -784,13 +829,14 @@ mod tests {
                 { "alert": true, "title": "a", "body": "old alert", "at": NOW - 13.0 * 60.0 * MIN },
                 { "alert": false, "title": "r", "body": "reminder", "at": NOW - 5.0 * MIN, "reminder": "r1" },
                 { "alert": true, "warning": true, "title": "a", "body": "~15 min left", "at": NOW - 5.0 * MIN },
+                { "alert": true, "warning": true, "title": "a", "body": "reached, and ~15 min left", "at": NOW - 5.0 * MIN, "facts": ["a", "reached"] },
                 { "alert": true, "title": "a", "body": "no time" }
             ]
         }))
         .unwrap();
         let k = k.checked(NOW);
         let bodies: Vec<&str> = k.waiting.iter().map(|n| n.body.as_str()).collect();
-        assert_eq!(bodies, ["recent alert"]);
+        assert_eq!(bodies, ["recent alert", "reached"]);
         let fired: Vec<(&str, bool)> = k
             .reminders
             .iter()
@@ -1010,6 +1056,20 @@ mod tests {
             (None, false),
             "no view yet: held, and no timer for it"
         );
+        // Another restart before a view: still held
+        let k: Kept = serde_json::from_value(serde_json::to_value(&st.kept).unwrap()).unwrap();
+        st.kept = k.checked(reset + 2.5 * MIN);
+        assert!(st.kept.reminders[0].held);
+        let (next, shown) = reconcile(
+            &mut st,
+            None,
+            reset + 2.5 * MIN,
+            true,
+            "g",
+            &|_| false,
+            true,
+        );
+        assert_eq!((next, shown), (None, false));
         // The first view: judged against it (here still due, the same account)
         let (_, shown) = rec(&mut st, &[], reset + 3.0 * MIN, true, "g");
         assert!(shown);
@@ -1023,16 +1083,29 @@ mod tests {
         // The PC slept through it; the timer comes first, with the view from before
         let mut st = state();
         rec(&mut st, std::slice::from_ref(&item), NOW - MIN, true, "g");
-        let (_, shown) = reconcile(
+        for at in [NOW + 12.0 * MIN, NOW + 20.0 * MIN] {
+            let (next, shown) = reconcile(
+                &mut st,
+                Some(std::slice::from_ref(&late)),
+                at,
+                true,
+                "g",
+                &|_| false,
+                false,
+            );
+            // Not shown, and kept (held) so a later plan from the same view doesn't take it for a new one
+            assert_eq!((next, shown), (None, false));
+            assert!(st.kept.reminders.len() == 1 && st.kept.reminders[0].held);
+        }
+        // Then a new view that still plans it: shown now
+        let (_, shown) = rec(
             &mut st,
-            Some(std::slice::from_ref(&late)),
-            NOW + 12.0 * MIN,
+            std::slice::from_ref(&late),
+            NOW + 21.0 * MIN,
             true,
             "g",
-            &|_| false,
-            false,
         );
-        assert!(!shown && st.kept.reminders.is_empty());
+        assert!(shown && !st.kept.reminders[0].held);
         // A new view still plans it: shown now
         let mut st = state();
         rec(&mut st, std::slice::from_ref(&item), NOW - MIN, true, "g");
