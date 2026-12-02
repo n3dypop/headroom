@@ -11,7 +11,7 @@
 // the TOKENS secret). Both are git-ignored; keep them on one computer. A token is printed once, when it is made, and never written
 // anywhere: give it to that device only.
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -126,10 +126,29 @@ function prodConfig(): string {
 }
 const PROD_ARGS = ["-c", "wrangler.prod.toml"];
 
-/** Written whole or not at all */
+/** Written whole or not at all, and on the disk before this returns (the token list must be there before the secret changes) */
 function writeAtomic(path: string, text: string): void {
-  writeFileSync(path + ".tmp", text, { mode: 0o600 });
+  const fd = openSync(path + ".tmp", "w", 0o600);
+  try {
+    writeSync(fd, text);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
   renameSync(path + ".tmp", path);
+  syncFolder(dirname(path));
+}
+
+/** The folder's entries on the disk (a rename or a removal is a change to the folder). Node can't open a folder on Windows, so
+ * there only the file's own contents are flushed */
+function syncFolder(folder: string): void {
+  if (process.platform === "win32") return;
+  const fd = openSync(folder, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function migrationFiles() {
@@ -167,6 +186,7 @@ function storeTokens(list: TokenEntry[], before: TokenEntry[] | undefined): void
   }
   writeAtomic(TOKENS, tokenFile(list));
   rmSync(PENDING);
+  syncFolder(WORKER);
 }
 
 /** Stores the list a store that wasn't confirmed left (tokens.pending.json), and keeps it. Ok(false) if there was none */
@@ -177,6 +197,7 @@ function finishPending(): boolean {
   wrangler(["secret", "put", "TOKENS", ...PROD_ARGS], { input: JSON.stringify(list) });
   writeAtomic(TOKENS, tokenFile(list));
   rmSync(PENDING);
+  syncFolder(WORKER);
   return true;
 }
 
@@ -293,7 +314,7 @@ async function setup(args: string[]): Promise<void> {
     );
   }
   for (const d of devices.filter((d) => !fresh.includes(d))) {
-    console.log(`${d.name} got its token in the run before (to give it a new one: tokens revoke ${d.name}, then tokens add)`);
+    console.log(`${d.name} has a token in the list already (if you don't have it: tokens revoke ${d.name}, then tokens add ${d.role} ${d.name})`);
   }
   const { list, made } = await makeTokens(fresh, kept ?? []);
   if (made.length > 0) {
@@ -352,6 +373,11 @@ async function tokens(args: string[]): Promise<void> {
   if (what === "revoke") {
     const [name] = rest;
     if (rest.length !== 1 || !name) throw new Refusal("tokens revoke <name>");
+    // Run again after a store that wasn't confirmed, the revoke may be done already
+    if (!list.some((e) => e.name === name)) {
+      console.log(`${name} has no token in the list (nothing to revoke)`);
+      return;
+    }
     storeTokens(withoutToken(list, name), list);
     console.log(`Revoked ${name}'s token (the Worker refuses it within a minute)`);
     return;
