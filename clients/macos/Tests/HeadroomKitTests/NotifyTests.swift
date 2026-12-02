@@ -272,6 +272,15 @@ final class NotifyTests: XCTestCase {
         first.fireAt = t + 9 * 60_000
         restarted.plan([first], now: t + 9 * 60_000, gen: generationMark(4), fresh: true)
         XCTAssertEqual(restarted.fireDue(now: t + 9 * 60_000).count, 1)
+        // A reset reminder due while the app wasn't running, gone from the first view's plan (the limit is back): shown then
+        let back = PlannedReminder(kind: "back", provider: "claude", windowId: "five_hour", cycle: t, fireAt: t, boundary: "#0",
+                                   title: "Claude · 5h limit", body: "Back")
+        var reset = NotifyState(key: "k")
+        reset.plan([back], now: t - 120_000, gen: generationMark(4))
+        reset.holdDue(now: t + 8 * 60_000)
+        XCTAssertEqual(reset.fireDue(now: t + 8 * 60_000), [])
+        reset.plan([], now: t + 9 * 60_000, gen: generationMark(4), fresh: true)
+        XCTAssertEqual(reset.fireDue(now: t + 9 * 60_000).count, 1)
         // A run-out reminder the plan dropped goes, even just due (its forecast eased)
         var eased = NotifyState(key: "k")
         eased.plan([runout], now: t - 1000, gen: generationMark(4))

@@ -659,6 +659,9 @@ public struct NotifyState: Equatable {
                                       body: item.body))
         }
         for (i, r) in reminders.enumerated() where !used.contains(i) {
+            // Judged against a new view now: no longer held
+            var r = r
+            r.held = r.held && !fresh
             // One fired stays as a record; a reset reminder due within the last REMINDER_WAIT_MS stays to be shown (it leaves the plan at
             // its own time), unless it was another account's; a run-out reminder the plan dropped goes (its forecast eased). One held
             // waits on while the view isn't new
