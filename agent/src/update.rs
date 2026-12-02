@@ -224,6 +224,8 @@ fn new_private_dir() -> Result<Staging, String> {
             .create(&path)
             .map_err(|e| format!("Cannot create {} ({e})", path.display()))?;
     }
+    // Only Windows holds the folder open
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut staging = Staging { path, hold: None };
     #[cfg(windows)]
     {
