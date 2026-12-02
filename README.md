@@ -12,7 +12,7 @@ Headroom reads the 5-hour and weekly usage limits of **Claude Code**, **Codex** 
 
 ## Design principles
 
-- **It does not spend your quota.** Values come from the tools themselves, never from extra model requests: Claude Code's `claude -p "/usage"` and statusLine, Codex's `codex app-server` (`account/rateLimits/read`), and the Antigravity CLI's `agy -p "/usage"` and statusLine. After each `/usage` run, the agent checks the result for proof that no model request was made, and stops fetching that provider until you check if it can't confirm this.
+- **It does not spend your quota.** Values come from the tools themselves, never from extra model requests: Claude Code's `claude -p "/usage"` and statusLine, Codex's `codex app-server` (`account/rateLimits/read`), and the Antigravity CLI's `agy usage` and statusLine. After each `/usage` or `agy usage` run, the agent checks the result for proof that no model request was made, and stops fetching that provider until you check if it can't confirm this.
 - **It never reads your Claude, Codex or Gemini credentials.** Each CLI handles its own sign-in; Headroom only runs the CLI and reads what it prints.
 - **No account data leaves your PCs.** The server stores usage values, limit names, reset times, plan names, fixed status codes and the PC names you choose. It stores no tokens, emails, names, organization or account IDs, raw CLI output or file paths.
 - **It runs on Cloudflare's free plan.** Readers touch only a few precomputed rows, and all other work runs within a daily budget that the Worker counts before it touches D1.
@@ -24,7 +24,7 @@ Headroom reads the 5-hour and weekly usage limits of **Claude Code**, **Codex** 
 |---|---|---|
 | Claude Code (Pro, Max or higher subscription) | `claude -p "/usage"` about every 15 minutes, plus the statusLine while you use it | On |
 | Codex CLI (signed in with ChatGPT) | `codex app-server`, `account/rateLimits/read`, about every 15 minutes | On |
-| Antigravity CLI, `agy` (signed in with a Google account) | `agy -p "/usage"` about every 15 minutes, plus its statusLine | On only on Windows 11 with `agy` 1.5.14; can be turned on elsewhere |
+| Antigravity CLI, `agy` (signed in with a Google account) | `agy usage` about every 15 minutes, plus its statusLine | On only on Windows 11 with `agy` 1.5.22; can be turned on elsewhere |
 
 ## How it works
 
@@ -33,7 +33,7 @@ Headroom reads the 5-hour and weekly usage limits of **Claude Code**, **Codex** 
    headroom agent (Rust, runs in the background)
      ├─ Claude: claude -p "/usage" + statusLine
      ├─ Codex : codex app-server (account/rateLimits/read)
-     └─ Gemini: agy -p "/usage" + statusLine
+     └─ Gemini: agy usage + statusLine
         │  PCs take turns through the server; longer gaps while nothing changes
         │  PUT with a per-PC write token
         ▼
@@ -63,7 +63,7 @@ Updating, removing and troubleshooting are covered in the same guide ([4](docs/i
 | Windows 10/11 (x64) or macOS on Apple silicon | The agent | Intel Macs are not supported. macOS support is still being verified |
 | Claude Code CLI (standalone install, or Homebrew `claude-code@latest` on macOS) with a Claude subscription (Pro, Max or higher) | Claude values | 2.1.325 or later |
 | Codex CLI (standalone install), signed in with ChatGPT | Codex values | Needs `app-server` and `account/rateLimits/read`. Developed against 0.169.0 |
-| Antigravity CLI (`agy`), signed in with a Google account | Gemini values (optional) | 1.5.13 or later. Its statusLine must be set up ([guide](docs/install.md#28-gemini-antigravity-cli)) |
+| Antigravity CLI (`agy`), signed in with a Google account | Gemini values (optional) | 1.5.22 or later (the first with `agy usage`). Its statusLine must be set up ([guide](docs/install.md#28-gemini-antigravity-cli)) |
 | Cloudflare account (Workers Free plan) and Node.js 24+ | Deploying the server | `wrangler` runs through `npx`; nothing to install globally |
 | iPhone with [Scriptable](https://apps.apple.com/app/id1405459188) | The widget | Transparent backgrounds need iOS 27.2 and Scriptable 1.8 or newer |
 

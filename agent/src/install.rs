@@ -885,7 +885,7 @@ mod tests {
             let note = note.unwrap();
             assert!(note.contains("statusline --gemini"), "{note}");
             assert!(note.contains("enabled = false under [gemini]"), "{note}");
-            assert!(note.contains("1.5.14"), "{note}");
+            assert!(note.contains("1.5.22"), "{note}");
         } else {
             assert_eq!(note, None, "not on by default here");
         }

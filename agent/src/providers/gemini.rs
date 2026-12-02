@@ -1,8 +1,8 @@
 //! Gemini provider (the Antigravity CLI, `agy`).
 //!
 //! - **Never does anything that consumes usage quota.**
-//! - Runs the official CLI's `/usage` in print mode (`agy -p /usage --output-format json`, slash commands turned on for that run
-//!   only) on the common schedule (schedule.rs), and takes the limits Antigravity gives its statusLine (`headroom statusline
+//! - Runs the official CLI's quota check (`agy usage --output-format json`, a command of its own that starts no conversation; never
+//!   print mode) on the common schedule (schedule.rs), and takes the limits Antigravity gives its statusLine (`headroom statusline
 //!   --gemini`) as passive values, which put the active fetch off. **The fetch is verified only on some OS and CLI versions**, so
 //!   with `[gemini] enabled` left out it is on only there (Windows 11 with a verified agy; decided at the agent's start), and while it
 //!   is off nothing of agy is ever started.
@@ -68,11 +68,10 @@ const CAPTURE_ACCEPT_WAIT: Duration = Duration::from_secs(5);
 const STATE_VERSION: u32 = 1;
 /// A value saved by a clock up to this far ahead is still used (a send time may be up to 2 minutes after the observation)
 const AHEAD_SLACK_MS: i64 = 2 * MINUTE_MS;
-/// Oldest CLI version whose `/usage` answer, `--settings` override and exit codes were verified on a real machine
-pub const MIN_VERIFIED_CLI: (u32, u32, u32) = (1, 5, 13);
+/// Oldest CLI version with `agy usage` (added in 1.5.22), whose answer and exit codes were verified on a real machine. Older ones have
+/// only print mode's `/usage`, which isn't used, and may take `usage` for a prompt
+pub const MIN_VERIFIED_CLI: (u32, u32, u32) = (1, 5, 22);
 const VERSION_INTERVAL_MS: i64 = 60 * MINUTE_MS;
-/// Session-only settings: slash commands on, whatever the user's settings say (so `/usage` is never sent as a prompt)
-pub const USAGE_SETTINGS: &str = r#"{"disableSlashCommands":false}"#;
 const WEEK_SECS: i64 = 7 * 24 * 60 * 60;
 const FIVE_HOURS_SECS: i64 = 5 * 60 * 60;
 
@@ -112,7 +111,7 @@ impl Diag {
     pub fn message(self) -> &'static str {
         match self {
             Diag::Suspended => {
-                "/usage was cut off because the computer slept while it ran; tries again at the next check"
+                "agy usage was cut off because the computer slept while it ran; tries again at the next check"
             }
             Diag::CliNotFound => {
                 "The Antigravity CLI (agy) was not found. Install it, or set [gemini] gemini_bin in config.toml"
@@ -135,15 +134,15 @@ impl Diag {
                 "Gemini usage fetching was temporarily rate limited by the service"
             }
             Diag::UsageTimeout => {
-                "Auto-fetch stopped: /usage did not finish in time, so no use can't be confirmed. Resume with headroom collect --provider gemini --force"
+                "Auto-fetch stopped: agy usage did not finish in time, so no use can't be confirmed. Resume with headroom collect --provider gemini --force"
             }
             Diag::Unverifiable => {
-                "Auto-fetch stopped: the /usage result didn't confirm that nothing was used. Resume with headroom collect --provider gemini --force"
+                "Auto-fetch stopped: the agy usage result didn't confirm that nothing was used. Resume with headroom collect --provider gemini --force"
             }
             Diag::Interrupted => {
-                "Auto-fetch stopped: the previous /usage was interrupted before its result was checked. Resume with headroom collect --provider gemini --force"
+                "Auto-fetch stopped: the previous agy usage was interrupted before its result was checked. Resume with headroom collect --provider gemini --force"
             }
-            Diag::StateWriteFailed => "Not running /usage: cannot write the state file",
+            Diag::StateWriteFailed => "Not running agy usage: cannot write the state file",
             Diag::StateUnreadable => {
                 "Auto-fetch stopped: the state file couldn't be read, so earlier safety stops can't be confirmed (the next account seen starts a new history). Resume with headroom collect --provider gemini --force"
             }
@@ -608,9 +607,9 @@ pub trait GeminiCli: Send {
     /// The agy executable that would run now, looked up each time (it may be installed, updated or moved while the agent runs)
     fn locate(&self) -> Option<PathBuf>;
     fn version(&mut self, bin: &Path) -> Result<String, Diag>;
-    /// `/usage` run with `bin` in print mode in `cwd` (an empty folder of its own): the result's `command.data`, only once the run said
-    /// that nothing was used (check_usage_result)
-    fn usage(&mut self, bin: &Path, cwd: &Path) -> Result<Value, UsageError>;
+    /// `agy usage` run with `bin` in `cwd` (an empty folder of its own): the result's `command.data`, only once the run said
+    /// that nothing was used (check_usage_result). `offline_known`: the OS and agy version are ones its offline failure was seen on
+    fn usage(&mut self, bin: &Path, cwd: &Path, offline_known: bool) -> Result<Value, UsageError>;
 }
 
 pub struct RealCli {
@@ -632,7 +631,7 @@ fn agy_command(bin: &Path) -> Command {
 
 impl GeminiCli for RealCli {
     fn locate(&self) -> Option<PathBuf> {
-        // Absolute, so the version check and /usage (run in another folder) start the same file
+        // Absolute, so the version check and `agy usage` (run in another folder) start the same file
         gemini_bin(&self.cfg)
             .filter(|p| p.is_file())
             .map(|p| std::path::absolute(&p).unwrap_or(p))
@@ -644,19 +643,19 @@ impl GeminiCli for RealCli {
         version_from_output(run_capturing(cmd, VERSION_TIMEOUT))
     }
 
-    fn usage(&mut self, bin: &Path, cwd: &Path) -> Result<Value, UsageError> {
+    fn usage(&mut self, bin: &Path, cwd: &Path, offline_known: bool) -> Result<Value, UsageError> {
         // The working folder was made before the go's last check: nothing more but the launch here (a folder that isn't there fails
         // the launch)
         let mut cmd = agy_command(bin);
         // The fixed arguments as they are (no shell), an empty standard input, hidden and at a low priority (run_capturing)
         cmd.args(usage_args()).current_dir(cwd);
-        classify_usage_output(run_capturing(cmd, USAGE_TIMEOUT))
+        classify_usage_output(run_capturing(cmd, USAGE_TIMEOUT), offline_known)
     }
 }
 
 /// The agy versions on which the whole fetch (the statusLine and `/usage`) was verified by hand on a verified OS: there Gemini is on
 /// without an `enabled` in config.toml. Any other version, or another OS, starts it only when config.toml turns it on
-pub const DEFAULT_ON_VERSIONS: &[&str] = &["1.5.14"];
+pub const DEFAULT_ON_VERSIONS: &[&str] = &["1.5.22"];
 
 /// Windows 11 is Windows NT build 22000 or later (Windows 10 is under it)
 const WINDOWS_11_BUILD: u32 = 22_000;
@@ -759,19 +758,13 @@ pub fn parse_agy_version(s: &str) -> Option<(u32, u32, u32)> {
     it.next().is_none().then_some(v)
 }
 
-/// Arguments for running `/usage`, each passed as is (never through a shell: Git Bash would rewrite "/usage" into a path)
+/// Arguments for running `agy usage`, each passed as is (never through a shell). The quota command of its own, never print mode
+/// (`-p`): it starts no conversation, whatever the user's settings say
 pub fn usage_args() -> Vec<String> {
-    [
-        "-p",
-        "/usage",
-        "--output-format",
-        "json",
-        "--settings",
-        USAGE_SETTINGS,
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    ["usage", "--output-format", "json"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// Where agy is looked for when it isn't on PATH: the documented install folders, then the other folders seen on real machines
@@ -799,26 +792,78 @@ pub fn known_locations(home: &Path) -> Vec<PathBuf> {
 }
 
 /// The agy executable: `[gemini] gemini_bin`, then HEADROOM_GEMINI_BIN, then PATH, then the known folders. None if not found
+/// Only agy's own program is taken, never a script that starts it (a .cmd, a shell script): what a script starts can change while
+/// the script stays the same, so checking the script wouldn't check what runs
 pub fn gemini_bin(cfg: &GeminiConfig) -> Option<PathBuf> {
     if !cfg.gemini_bin.trim().is_empty() {
-        return resolve_bin(cfg.gemini_bin.trim());
+        return resolve_bin(cfg.gemini_bin.trim()).filter(|p| is_program(p));
     }
     if let Some(bin) = std::env::var("HEADROOM_GEMINI_BIN")
         .ok()
         .filter(|s| !s.trim().is_empty())
     {
-        return resolve_bin(bin.trim());
+        return resolve_bin(bin.trim()).filter(|p| is_program(p));
     }
-    resolve_bin("agy").or_else(|| {
+    resolve_bin("agy").filter(|p| is_program(p)).or_else(|| {
         known_locations(&user_home())
             .into_iter()
-            .find(|p| p.is_file())
+            .find(|p| p.is_file() && is_program(p))
     })
 }
 
-/// Classify a run of `/usage`. Launch failures and failures shown to have used nothing are ordinary; anything that can't be confirmed
+/// Whether a file is a program itself, not a script: on Windows an .exe, elsewhere a Mach-O or ELF file (its first bytes)
+pub fn is_program(path: &Path) -> bool {
+    if cfg!(windows) {
+        return path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    }
+    let mut magic = [0u8; 4];
+    let read = open_no_wait(path)
+        .and_then(|mut f| {
+            // A regular file only (the handle opened, so a swap after a check of the path doesn't count)
+            if !f.metadata()?.is_file() {
+                return Err(std::io::ErrorKind::InvalidInput.into());
+            }
+            std::io::Read::read_exact(&mut f, &mut magic)
+        })
+        .is_ok();
+    read && [
+        [0x7f, b'E', b'L', b'F'],
+        [0xfe, 0xed, 0xfa, 0xce],
+        [0xfe, 0xed, 0xfa, 0xcf],
+        [0xce, 0xfa, 0xed, 0xfe],
+        [0xcf, 0xfa, 0xed, 0xfe],
+        [0xca, 0xfe, 0xba, 0xbe],
+    ]
+    .contains(&magic)
+}
+
+/// Opened for reading without waiting (a FIFO put in its place would otherwise wait for a writer)
+#[cfg(unix)]
+fn open_no_wait(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(not(target_os = "macos"))]
+    const O_NONBLOCK: i32 = 0o4000;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_no_wait(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+/// Classify a run of `agy usage`. Launch failures and failures shown to have used nothing are ordinary; anything that can't be confirmed
 /// after launch stops auto-fetching
-pub fn classify_usage_output(r: Result<RunOutput, RunError>) -> Result<Value, UsageError> {
+pub fn classify_usage_output(
+    r: Result<RunOutput, RunError>,
+    offline_known: bool,
+) -> Result<Value, UsageError> {
     match r {
         Err(RunError::NotFound) => Err(UsageError::Retry(Diag::CliNotFound)),
         Err(RunError::StartFailed) => Err(UsageError::Retry(Diag::CliStartFailed)),
@@ -861,6 +906,14 @@ pub fn classify_usage_output(r: Result<RunOutput, RunError>) -> Result<Value, Us
                     }
                     r => r,
                 },
+                // The quota command couldn't reach the service (quota_fetch_failed): no result, and it starts no conversation, so
+                // nothing was used
+                _ if offline_known
+                    && stdout.is_empty()
+                    && quota_fetch_failed(&out.stderr, out.code) =>
+                {
+                    Err(UsageError::Retry(Diag::FetchFailed))
+                }
                 // Ended with an error before printing a result: ordinary only when its error output says plainly that it couldn't
                 // sign in or uses an API key (neither reaches a model)
                 _ if stdout.is_empty() && out.code.is_some_and(|c| c != 0) => {
@@ -877,7 +930,7 @@ pub fn classify_usage_output(r: Result<RunOutput, RunError>) -> Result<Value, Us
     }
 }
 
-/// Check the result of `agy -p /usage --output-format json` (and its exit code) and return its `command.data`.
+/// Check the result of `agy usage --output-format json` (and its exit code) and return its `command.data`.
 /// A success must say, with the right types and exit 0, no turn, every counter 0, the `usage` command and no conversation. A failure
 /// is an ordinary one only as `ERROR` with no turn, no tokens, no conversation and an error exit; anything else stops auto-fetching
 pub fn check_usage_result(v: &Value, code: Option<i32>) -> Result<Value, UsageError> {
@@ -1022,6 +1075,34 @@ fn stderr_failure(text: &str, code: Option<i32>) -> Option<Diag> {
         .iter()
         .any(|w| text.contains(w))
         .then_some(Diag::LoginRequired)
+}
+
+/// The agy versions whose offline failure (quota_fetch_failed) was seen on a real machine, on Windows 11 (default_on_os). Elsewhere
+/// that form stays a safety stop
+pub const OFFLINE_FORM_VERSIONS: &[&str] = &["1.5.22"];
+
+/// Whether a run is `agy usage`'s own report that it couldn't reach the service for the quota, in the one form seen on a real machine
+/// (agy 1.5.22, offline): exit 1 and one line, "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get
+/// load code assist response: Post ...: ... dial tcp ...", nothing of a crash. Any other failure (signed out among them: its form
+/// isn't confirmed) stays unconfirmed
+fn quota_fetch_failed(stderr: &str, code: Option<i32>) -> bool {
+    const PREFIX: &str = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": ";
+    // One line ending in a line break at most: no other control character (a carriage return could hide a second message)
+    let text = stderr
+        .strip_suffix("\r\n")
+        .or_else(|| stderr.strip_suffix('\n'))
+        .unwrap_or(stderr);
+    let Some(transport) = text.strip_prefix(PREFIX) else {
+        return false;
+    };
+    let lower = transport.to_ascii_lowercase();
+    code == Some(1)
+        && !text.chars().any(char::is_control)
+        // The request didn't connect: Go's dialer, directly or through a proxy
+        && (transport.starts_with("dial tcp") || transport.starts_with("proxyconnect tcp: dial tcp"))
+        && !["panic", "goroutine", "fatal error", "success"]
+            .iter()
+            .any(|w| lower.contains(w))
 }
 
 /// Whether a run that printed nothing and named a sign-in failure on its error output is an ordinary failure. Off: that text isn't
@@ -1200,6 +1281,11 @@ pub struct GeminiProvider {
     fetch_hold_until_ms: i64,
     /// The clock read once the state file is locked and read again (None in tests: the time passed to collect)
     clock: Option<fn() -> i64>,
+    /// Windows 11 (default_on_os), once asked. Tests start with "no" (never asking the registry) and set it
+    verified_os: Option<bool>,
+    /// Run right before the last look at the executable (tests: a swap at that moment)
+    #[cfg(test)]
+    before_last_check: Option<Box<dyn FnMut() + Send>>,
     /// Clock epoch read when the current collect started (clock.rs)
     epoch: Option<u64>,
     /// What the last collect did with an acceptance: Some(true) once saved, Some(false) if it couldn't be made or saved
@@ -1247,6 +1333,9 @@ impl GeminiProvider {
             same_pending: false,
             fetch_hold_until_ms: 0,
             clock: None,
+            verified_os: cfg!(test).then_some(false),
+            #[cfg(test)]
+            before_last_check: None,
             epoch: crate::clock::usable_epoch(home),
             accepted: None,
             checked_bin: None,
@@ -1767,12 +1856,24 @@ impl GeminiProvider {
         }
     }
 
+    /// Whether this is Windows 11 (default_on_os), asked once per process
+    fn verified_os(&mut self) -> bool {
+        *self.verified_os.get_or_insert_with(default_on_os)
+    }
+
     /// Whether the go this collect was allowed by is no longer to be used (`now`: read after the state lock was waited for)
     fn deadline_passed(&self, now: i64) -> bool {
         self.fetch_deadline.is_some_and(|g| g.passed(now))
     }
 
     fn fetch_usage(&mut self, now: i64, bin: &Path) {
+        // Asked before the last checks below (the first time it waits on `reg query`), so nothing comes between them and the launch
+        let offline_known = self
+            .state
+            .cli_version
+            .as_deref()
+            .is_some_and(|v| OFFLINE_FORM_VERSIONS.contains(&v))
+            && self.verified_os();
         let before = self.state.last_attempt_ms;
         self.state.last_attempt_ms = now;
         // Save "in flight" before launching. If it can't be saved, don't launch
@@ -1785,7 +1886,23 @@ impl GeminiProvider {
             return;
         }
         let _ = std::fs::create_dir_all(self.home.join("gemini-cwd"));
-        // The go checked again right before the launch, after the save (a sleep while saving): past it, nothing is launched
+        #[cfg(test)]
+        if let Some(mut f) = self.before_last_check.take() {
+            f();
+        }
+        // The executable checked again: one replaced since its version was checked (an agy older than `agy usage` may take `usage`
+        // for a prompt) isn't launched, and its version is asked again next round
+        if self.checked_bin.as_ref() != Some(&bin_id(bin)) {
+            self.state.usage_in_flight_ms = None;
+            self.state.last_attempt_ms = before;
+            let _ = self.save();
+            self.log.log(
+                "gemini: agy changed after its version was checked; not fetched (checked again next round)",
+            );
+            return;
+        }
+        // The go checked again right before the launch, after the save and the look at the executable (either may be slow): past
+        // it, nothing is launched
         let launch_now = self.clock.map_or(now, |clock| clock());
         if self.deadline_passed(launch_now) {
             self.state.usage_in_flight_ms = None;
@@ -1802,7 +1919,7 @@ impl GeminiProvider {
         self.run = Some(super::Run::Unknown);
         let query_before = self.state.last_query_ms;
         self.state.last_query_ms = now;
-        let raw = self.cli.usage(bin, &cwd);
+        let raw = self.cli.usage(bin, &cwd, offline_known);
         // The run said it used nothing: a panel that can't be read whole is an ordinary failure
         let result = raw.and_then(|data| parse_usage(&data));
         // What is reported is what was used: a value read whole (one left out below is a failure too), an ordinary failure, nothing
@@ -2389,6 +2506,11 @@ pub(crate) fn save_test_state(home: &Path, edit: impl FnOnce(&mut GeminiState)) 
 
 #[cfg(test)]
 mod tests {
+    /// A run classified where its offline failure was seen (Windows 11, a version in OFFLINE_FORM_VERSIONS)
+    fn classify(r: Result<RunOutput, RunError>) -> Result<Value, UsageError> {
+        classify_usage_output(r, true)
+    }
+
     use super::*;
     use std::sync::{Arc, Mutex};
 
@@ -2414,13 +2536,15 @@ mod tests {
         versions: u32,
         usages: u32,
         version: Option<Result<String, Diag>>,
-        /// Versions per executable (others: `version`, or 1.5.13)
+        /// Versions per executable (others: `version`, or 1.5.22)
         version_of: Vec<(PathBuf, String)>,
         replies: Vec<Result<Value, Diag>>,
         /// The executable found (default: agy-test; Some(None): none)
         bin: Option<Option<PathBuf>>,
         /// Executables /usage ran with
         ran: Vec<PathBuf>,
+        /// What each run was told of its offline failure's form
+        offline: Vec<bool>,
         /// Run while /usage runs (an input or a refusal arriving meanwhile)
         during: Option<During>,
     }
@@ -2441,12 +2565,18 @@ mod tests {
             if let Some((_, v)) = c.version_of.iter().find(|(p, _)| p == bin) {
                 return Ok(v.clone());
             }
-            c.version.clone().unwrap_or(Ok("1.5.13".into()))
+            c.version.clone().unwrap_or(Ok("1.5.22".into()))
         }
-        fn usage(&mut self, bin: &Path, _cwd: &Path) -> Result<Value, UsageError> {
+        fn usage(
+            &mut self,
+            bin: &Path,
+            _cwd: &Path,
+            offline_known: bool,
+        ) -> Result<Value, UsageError> {
             let during = {
                 let mut c = self.0.lock().unwrap();
                 c.usages += 1;
+                c.offline.push(offline_known);
                 c.ran.push(bin.to_path_buf());
                 c.during.take()
             };
@@ -2832,20 +2962,22 @@ mod tests {
             "no build"
         );
         assert!(!verified_windows("nothing"));
-        assert!(verified_version("1.5.14", true));
+        assert!(verified_version("1.5.22", true));
         assert!(
-            !verified_version("1.5.15", true),
+            !verified_version("1.5.23", true),
             "on by default: only a version verified for it"
         );
         assert!(
-            verified_version("1.5.15", false),
-            "turned on in config.toml: guards verified from 1.5.13"
+            verified_version("1.5.23", false),
+            "turned on in config.toml: guards verified from 1.5.22"
         );
-        assert!(!verified_version("1.5.12", false));
-        // on by default, and agy updated to a version not verified for it while the agent runs: no /usage
+        // before `agy usage`: never run, also when turned on
+        assert!(!verified_version("1.5.21", false));
+        assert!(!verified_version("1.5.14", false));
+        // on by default, and agy updated to a version not verified for it while the agent runs: no agy usage
         let h = home("default-update");
         let fake = Fake::default();
-        fake.0.lock().unwrap().version = Some(Ok("1.5.15".into()));
+        fake.0.lock().unwrap().version = Some(Ok("1.5.23".into()));
         identify(&h, "a@example.com", NOW);
         let cfg = GeminiConfig {
             enabled: Some(true),
@@ -2864,7 +2996,7 @@ mod tests {
         // older than the verified guards: an update
         let old = home("default-old");
         let fake = Fake::default();
-        fake.0.lock().unwrap().version = Some(Ok("1.5.12".into()));
+        fake.0.lock().unwrap().version = Some(Ok("1.5.21".into()));
         identify(&old, "a@example.com", NOW);
         let mut p = GeminiProvider::with_cli(&old, cfg, Logger::stderr(), Box::new(fake.clone()));
         p.collect(NOW, true);
@@ -2889,15 +3021,15 @@ mod tests {
                 (on, c.versions, c.usages)
             };
         // the verified version on a verified OS: on, after one version check and nothing else
-        assert_eq!(run(true, None, Ok("1.5.14".into())), (true, 1, 0));
+        assert_eq!(run(true, None, Ok("1.5.22".into())), (true, 1, 0));
         // another version (older, newer, or one whose guards were checked but not the whole fetch): off
-        for v in ["1.5.13", "1.5.15", "1.6.0"] {
+        for v in ["1.5.14", "1.5.21", "1.5.23", "1.6.0"] {
             assert_eq!(run(true, None, Ok(v.into())), (false, 1, 0), "{v}");
         }
         assert!(!run(true, None, Err(Diag::UnrecognizedOutput)).0);
         // no agy, or an OS not verified: off with nothing launched
-        assert_eq!(run(true, Some(None), Ok("1.5.14".into())), (false, 0, 0));
-        assert_eq!(run(false, None, Ok("1.5.14".into())), (false, 0, 0));
+        assert_eq!(run(true, Some(None), Ok("1.5.22".into())), (false, 0, 0));
+        assert_eq!(run(false, None, Ok("1.5.22".into())), (false, 0, 0));
     }
 
     #[test]
@@ -3012,19 +3144,19 @@ mod tests {
     #[test]
     fn a_run_is_told_by_its_output_its_error_output_and_its_exit_code() {
         let ok = fixture("usage-pro.json").to_string();
-        assert!(classify_usage_output(out(&ok, "", Some(0))).is_ok());
+        assert!(classify(out(&ok, "", Some(0))).is_ok());
         assert!(matches!(
-            classify_usage_output(out(&ok, "", Some(1))),
+            classify(out(&ok, "", Some(1))),
             Err(UsageError::Stop(Diag::Unverifiable))
         ));
         // nothing printed: only the documented API key exit is an ordinary failure; a sign-in text on the error output can't show that
         // no turn ran (its real text isn't confirmed), so it stops
         assert!(matches!(
-            classify_usage_output(out("", "Error: not logged in. Run agy", Some(1))),
+            classify(out("", "Error: not logged in. Run agy", Some(1))),
             Err(UsageError::Stop(Diag::Unverifiable))
         ));
         assert!(matches!(
-            classify_usage_output(out(
+            classify(out(
                 "",
                 "the model answered part of it\ntoken expired",
                 Some(1)
@@ -3033,7 +3165,7 @@ mod tests {
         ));
         // not even the API key exit: its exact text isn't confirmed, so an error output alone stops
         assert!(matches!(
-            classify_usage_output(out("", "Use Google AI Studio for usage", Some(2))),
+            classify(out("", "Use Google AI Studio for usage", Some(2))),
             Err(UsageError::Stop(Diag::Unverifiable))
         ));
         // a crash (its trace may name sign-in code), words of sign-in that don't say it failed, an unknown failure, a clean exit
@@ -3061,44 +3193,168 @@ mod tests {
             ("not logged in", None),
         ] {
             assert!(matches!(
-                classify_usage_output(out("", stderr, code)),
+                classify(out("", stderr, code)),
                 Err(UsageError::Stop(Diag::Unverifiable))
             ));
         }
         assert!(matches!(
-            classify_usage_output(out("{\"status\":\"SUCC", "", Some(1))),
+            classify(out("{\"status\":\"SUCC", "", Some(1))),
             Err(UsageError::Stop(Diag::Unverifiable))
         ));
         // an output not read whole (cut, not UTF-8, held open): a stop, also with a good result in it
         let mut cut = out(&ok, "", Some(0)).unwrap();
         cut.complete = false;
         assert!(matches!(
-            classify_usage_output(Ok(cut)),
+            classify(Ok(cut)),
             Err(UsageError::Stop(Diag::Unverifiable))
         ));
         assert!(matches!(
-            classify_usage_output(Err(RunError::Timeout)),
+            classify(Err(RunError::Timeout)),
             Err(UsageError::Stop(Diag::UsageTimeout))
         ));
         // cut off by the computer's sleep: an ordinary failure, tried again (no safety stop)
         assert!(matches!(
-            classify_usage_output(Err(RunError::Suspended)),
+            classify(Err(RunError::Suspended)),
             Err(UsageError::Retry(Diag::Suspended))
         ));
         assert_eq!(Diag::Suspended.error_code(), ErrorCode::FetchFailed);
         assert!(matches!(
-            classify_usage_output(Err(RunError::NotFound)),
+            classify(Err(RunError::NotFound)),
             Err(UsageError::Retry(Diag::CliNotFound))
         ));
     }
 
+    /// The installed agy's `agy usage`, run as the agent runs it, says it used nothing and gives the limits (a real machine signed in
+    /// to agy, never in CI: cargo test real_agy -- --ignored). It uses no quota, but it is a call to the service, so it is run by hand
     #[test]
-    fn the_arguments_override_disabled_slash_commands_and_pass_usage_as_is() {
-        let args = usage_args();
-        assert_eq!(args[..2], ["-p", "/usage"]);
-        let i = args.iter().position(|a| a == "--settings").unwrap();
-        let settings: Value = serde_json::from_str(&args[i + 1]).unwrap();
-        assert_eq!(settings, serde_json::json!({"disableSlashCommands": false}));
+    #[ignore]
+    fn real_agy_usage_uses_nothing() {
+        let mut cli = RealCli::new(GeminiConfig::default());
+        let bin = cli.locate().expect("agy installed");
+        let version = cli.version(&bin).unwrap();
+        assert!(verified_version(&version, false), "{version}");
+        let cwd = std::env::temp_dir().join(format!("headroom-agy-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let data = cli.usage(&bin, &cwd, true);
+        let _ = std::fs::remove_dir_all(&cwd);
+        let data = data.unwrap_or_else(|e| panic!("{e:?}"));
+        assert!(data["groups"].as_array().is_some_and(|g| !g.is_empty()));
+    }
+
+    #[test]
+    fn only_agys_own_program_is_taken_never_a_script_that_starts_it() {
+        let h = home("program-or-script");
+        let script = h.join(if cfg!(windows) { "agy.cmd" } else { "agy" });
+        std::fs::write(&script, b"#!/bin/sh\nexec agy-real \"$@\"\n").unwrap();
+        assert!(!is_program(&script));
+        let cfg = GeminiConfig {
+            gemini_bin: script.to_string_lossy().into_owned(),
+            ..GeminiConfig::default()
+        };
+        assert_eq!(
+            gemini_bin(&cfg),
+            None,
+            "a script set in config.toml isn't run"
+        );
+        let program = h.join(if cfg!(windows) { "agy.exe" } else { "agy-real" });
+        std::fs::write(&program, [0xcf, 0xfa, 0xed, 0xfe, 0, 0]).unwrap();
+        assert!(is_program(&program));
+        assert!(!is_program(&h.join("missing")));
+    }
+
+    #[test]
+    fn the_offline_form_is_known_only_on_windows_11_with_agy_1_5_22() {
+        let run = |version: &str, os: bool| {
+            let h = home(&format!("offline-{version}-{os}"));
+            let fake = Fake::default();
+            fake.0.lock().unwrap().version = Some(Ok(version.into()));
+            identify(&h, "a@example.com", NOW);
+            let mut p = provider(&h, &fake);
+            p.verified_os = Some(os);
+            p.collect(NOW, false);
+            let c = fake.0.lock().unwrap();
+            c.offline.clone()
+        };
+        assert_eq!(run("1.5.22", true), [true]);
+        assert_eq!(run("1.5.22", false), [false]);
+        assert_eq!(run("1.5.23", true), [false]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_agys_place_is_passed_over_without_waiting() {
+        let h = home("fifo");
+        let fifo = h.join("agy");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(!is_program(&fifo));
+    }
+
+    #[test]
+    fn the_arguments_run_the_quota_command_never_print_mode() {
+        assert_eq!(usage_args(), ["usage", "--output-format", "json"]);
+        assert!(!usage_args().iter().any(|a| a == "-p" || a.starts_with('/')));
+    }
+
+    #[test]
+    fn the_quota_commands_own_failure_is_an_ordinary_one() {
+        let offline = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": dial tcp: connectex: No connection could be made\n";
+        assert!(matches!(
+            classify(out("", offline, Some(1))),
+            Err(UsageError::Retry(Diag::FetchFailed))
+        ));
+        // Through a proxy, as seen on a real machine, and ended with CRLF
+        let proxied = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": proxyconnect tcp: dial tcp 127.0.0.1:9: connectex: No connection could be made because the target machine actively refused it.\r\n";
+        assert!(matches!(
+            classify(out("", proxied, Some(1))),
+            Err(UsageError::Retry(Diag::FetchFailed))
+        ));
+        // A carriage return in the middle, or a dial error that isn't the request's own failure: not that form
+        let hidden = offline.replace("connectex", "x\rpanic: y");
+        let lone_cr = offline.replace('\n', "\r");
+        assert!(matches!(
+            classify(out("", &lone_cr, Some(1))),
+            Err(UsageError::Stop(_))
+        ));
+        let later = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist\": EOF after dial tcp\n";
+        for stderr in [hidden.as_str(), later] {
+            assert!(
+                matches!(classify(out("", stderr, Some(1))), Err(UsageError::Stop(_))),
+                "{stderr:?}"
+            );
+        }
+        // Not where it was seen (another OS or agy version): a safety stop
+        assert!(matches!(
+            classify_usage_output(out("", offline, Some(1)), false),
+            Err(UsageError::Stop(Diag::Unverifiable))
+        ));
+        // Any other form isn't confirmed: signed out, another exit, more lines, a crash, something printed, no transport failure
+        let crashed = format!("{offline}panic: y\n");
+        let eof = "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post \"x\": EOF\n";
+        for (stdout, stderr, code) in [
+            (
+                "",
+                "Error: retrieving quota summary: not signed in\n",
+                Some(1),
+            ),
+            ("x", offline, Some(1)),
+            ("", offline, Some(0)),
+            ("", offline, Some(2)),
+            ("", crashed.as_str(), Some(1)),
+            ("", eof, Some(1)),
+            ("", "Error: something else\n", Some(1)),
+        ] {
+            assert!(
+                matches!(
+                    classify(out(stdout, stderr, code)),
+                    Err(UsageError::Stop(_))
+                ),
+                "{stdout:?} {stderr:?} {code:?}"
+            );
+        }
     }
 
     #[test]
@@ -3681,7 +3937,7 @@ mod tests {
         {
             let mut c = fake.0.lock().unwrap();
             c.bin = Some(Some(PathBuf::from("old-agy")));
-            c.version_of = vec![(PathBuf::from("old-agy"), "1.5.12".into())];
+            c.version_of = vec![(PathBuf::from("old-agy"), "1.5.21".into())];
         }
         p.collect(NOW + 10 * MINUTE_MS, false);
         assert_eq!(fake.0.lock().unwrap().versions, 2);
@@ -3710,7 +3966,7 @@ mod tests {
     fn an_older_cli_is_not_run() {
         let h = home("old-cli");
         let fake = Fake::default();
-        fake.0.lock().unwrap().version = Some(Ok("1.5.12".into()));
+        fake.0.lock().unwrap().version = Some(Ok("1.5.21".into()));
         identify(&h, "a@example.com", NOW);
         let mut p = provider(&h, &fake);
         let s = p.collect(NOW, true);
@@ -3884,7 +4140,7 @@ mod tests {
         {
             let mut c = fake.0.lock().unwrap();
             c.bin = Some(Some(bin.clone()));
-            c.version_of = vec![(bin.clone(), "1.5.13".into())];
+            c.version_of = vec![(bin.clone(), "1.5.22".into())];
         }
         identify(&h, "a@example.com", NOW);
         let mut p = provider(&h, &fake);
@@ -3892,10 +4148,40 @@ mod tests {
         assert_eq!(fake.usages(), 1);
         // replaced by an older one at the same path, within the hour: checked again, not run
         std::fs::write(&bin, b"older one").unwrap();
-        fake.0.lock().unwrap().version_of = vec![(bin.clone(), "1.5.12".into())];
+        fake.0.lock().unwrap().version_of = vec![(bin.clone(), "1.5.21".into())];
         p.collect(NOW + 10 * MINUTE_MS, false);
         assert_eq!(fake.0.lock().unwrap().versions, 2);
         assert_eq!(fake.usages(), 1);
+    }
+
+    #[test]
+    fn an_executable_replaced_after_its_version_check_isnt_launched() {
+        let h = home("swap-at-launch");
+        let fake = Fake::default();
+        let bin = h.join("agy-file");
+        std::fs::write(&bin, b"one").unwrap();
+        {
+            let mut c = fake.0.lock().unwrap();
+            c.bin = Some(Some(bin.clone()));
+            c.version_of = vec![(bin.clone(), "1.5.22".into())];
+        }
+        identify(&h, "a@example.com", NOW);
+        let mut p = provider(&h, &fake);
+        let swapped = bin.clone();
+        p.before_last_check = Some(Box::new(move || {
+            std::fs::write(&swapped, b"an older one").unwrap()
+        }));
+        p.collect(NOW, false);
+        assert!(
+            p.before_last_check.is_none(),
+            "swapped right before the launch"
+        );
+        assert_eq!(fake.0.lock().unwrap().versions, 1);
+        assert_eq!(fake.usages(), 0, "not launched");
+        assert_eq!(p.state.usage_in_flight_ms, None);
+        // next round: its version asked again
+        p.collect(NOW + 10 * MINUTE_MS, false);
+        assert_eq!(fake.0.lock().unwrap().versions, 2);
     }
 
     #[test]
@@ -4650,14 +4936,14 @@ mod tests {
         turned["num_turns"] = serde_json::json!(1);
         turned["error"] = structured;
         assert!(matches!(
-            classify_usage_output(out(&turned.to_string(), "", Some(1))),
+            classify(out(&turned.to_string(), "", Some(1))),
             Err(UsageError::Stop(Diag::AccessDeniedUnverified))
         ));
         // zero use confirmed, the denial on the error output only: the service's denial
         let mut plain = denied.clone();
         plain["error"] = serde_json::json!("request failed");
         assert!(matches!(
-            classify_usage_output(out(
+            classify(out(
                 &plain.to_string(),
                 "Eligibility check failed: PERMISSION_DENIED (code 403): This service has been disabled in this account for violation of Terms of Service.",
                 Some(1)
@@ -4666,7 +4952,7 @@ mod tests {
         ));
         // the control: an ordinary failure stays one
         assert!(matches!(
-            classify_usage_output(out(&plain.to_string(), "", Some(1))),
+            classify(out(&plain.to_string(), "", Some(1))),
             Err(UsageError::Retry(Diag::FetchFailed))
         ));
     }
@@ -4817,13 +5103,13 @@ mod tests {
         // on the error output beside a zero-use failure
         limited["error"] = serde_json::json!("request failed");
         assert!(matches!(
-            classify_usage_output(out(&limited.to_string(), "429 Too Many Requests", Some(1))),
+            classify(out(&limited.to_string(), "429 Too Many Requests", Some(1))),
             Err(UsageError::Retry(Diag::RateLimited))
         ));
         // its code on the result, what it says on the error output
         limited["error"] = serde_json::json!({"code": 429, "message": "request failed"});
         assert!(matches!(
-            classify_usage_output(out(&limited.to_string(), "Quota exceeded", Some(1))),
+            classify(out(&limited.to_string(), "Quota exceeded", Some(1))),
             Err(UsageError::Retry(Diag::RateLimited))
         ));
         // a number in a name with the word isn't one
@@ -4851,7 +5137,7 @@ mod tests {
         // a structured code alone, the error output empty
         limited["error"] = serde_json::json!({"code": 429, "message": "request failed"});
         assert!(matches!(
-            classify_usage_output(out(&limited.to_string(), "", Some(1))),
+            classify(out(&limited.to_string(), "", Some(1))),
             Err(UsageError::Retry(Diag::RateLimited))
         ));
         limited["error"] =
@@ -4982,7 +5268,7 @@ mod tests {
         }
         // on the error output alone (nothing used can't be confirmed): both stops
         assert!(matches!(
-            classify_usage_output(out(
+            classify(out(
                 "",
                 "Eligibility check failed: PERMISSION_DENIED (code 403): This service has been disabled in this account for violation of Terms of Service.",
                 Some(1)
