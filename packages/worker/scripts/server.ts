@@ -11,6 +11,7 @@
 // the TOKENS secret). Both are git-ignored; keep them in one place (one copy of the repository on one computer). A token is
 // printed once, when it is made, and never written anywhere: give it to that device only.
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, fsyncSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -50,6 +51,8 @@ const PENDING = join(WORKER, "tokens.pending.json");
 /** Held while a command changes the server or these files: one at a time on this computer */
 const LOCK = join(WORKER, "server.lock");
 const MIGRATIONS = join(WORKER, "migrations");
+/** The most a Cloudflare secret holds */
+const SECRET_MAX_BYTES = 5 * 1024;
 
 /** The Cloudflare account every wrangler command acts on (from wrangler.prod.toml; given to wrangler as CLOUDFLARE_ACCOUNT_ID, so a
  * sign-in to another account fails instead of acting there) */
@@ -129,15 +132,22 @@ const PROD_ARGS = ["-c", "wrangler.prod.toml"];
 /** Written whole or not at all, and on the disk before this returns (the token list must be there before the secret changes) */
 function writeAtomic(path: string, text: string): void {
   const bytes = Buffer.from(text, "utf8");
-  const fd = openSync(path + ".tmp", "w", 0o600);
+  // A name of this run's own, made new ("wx": never a file or link already there)
+  const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  const fd = openSync(tmp, "wx", 0o600);
   try {
-    // writeSync may write less than asked: the rest goes on until all of it is written (a full disk throws)
-    for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    try {
+      // writeSync may write less than asked: the rest goes on until all of it is written (a full disk throws)
+      for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
   }
-  renameSync(path + ".tmp", path);
   if (process.platform === "win32") {
     // Node can't open a folder on Windows. Flushing the renamed file makes NTFS write its journal, which holds the rename
     const again = openSync(path, "r+");
@@ -168,6 +178,13 @@ function migrationFiles() {
     .map((name) => ({ name, text: readFileSync(join(MIGRATIONS, name), "utf8") }));
 }
 
+/** The migrations the server's database has (wrangler's answer, read by appliedMigrations) */
+function readApplied(): string {
+  return wrangler(["d1", "execute", NAME, "--remote", "--json", "--command", "SELECT name FROM d1_migrations ORDER BY id", ...PROD_ARGS], {
+    capture: true,
+  });
+}
+
 function applyMigrations(): void {
   // wrangler asks before applying; answered here, since the list was decided above
   wrangler(["d1", "migrations", "apply", NAME, "--remote", ...PROD_ARGS], { input: "y\n" });
@@ -175,6 +192,11 @@ function applyMigrations(): void {
 
 function deploy(): string {
   return wrangler(["deploy", ...PROD_ARGS], { capture: true, show: true });
+}
+
+/** The list the TOKENS secret holds or is about to: the one a store left unconfirmed (stored by the next command), else the kept one */
+function knownTokens(): TokenEntry[] | undefined {
+  return existsSync(PENDING) ? readTokenList(readFileSync(PENDING, "utf8"), "tokens.pending.json") : readTokens();
 }
 
 function readTokens(): TokenEntry[] | undefined {
@@ -187,6 +209,7 @@ const tokenFile = (list: TokenEntry[]) => JSON.stringify(list, null, 2) + "\n";
  * `before` and `list` share, and the next command stores that first (finishPending): whether the secret took `list` or not, a
  * revoked token never comes back and a new one, never shown, doesn't stay */
 function storeTokens(list: TokenEntry[], before: TokenEntry[] | undefined): void {
+  checkSecretSize(list);
   writeAtomic(PENDING, tokenFile(commonTokens(before ?? [], list)));
   try {
     wrangler(["secret", "put", "TOKENS", ...PROD_ARGS], { input: JSON.stringify(list) });
@@ -197,6 +220,16 @@ function storeTokens(list: TokenEntry[], before: TokenEntry[] | undefined): void
   }
   writeAtomic(TOKENS, tokenFile(list));
   donePending(list);
+}
+
+/** Cloudflare takes a secret of up to 5 KiB: a longer list is refused here, before anything changes */
+function checkSecretSize(list: TokenEntry[]): void {
+  const bytes = Buffer.byteLength(JSON.stringify(list), "utf8");
+  if (bytes > SECRET_MAX_BYTES) {
+    throw new Refusal(
+      `The token list would be ${bytes} bytes, more than a Cloudflare secret holds (${SECRET_MAX_BYTES}): revoke the tokens of devices you no longer use first`,
+    );
+  }
 }
 
 /** tokens.pending.json is first set to `list` (now stored), then removed: should the removal not reach the disk (Windows), the list
@@ -231,7 +264,10 @@ async function check(host: string, readToken?: string): Promise<void> {
     ["/v2/view without a token", await get("/v2/view"), "401"],
     ["another path", await get("/headroom-check"), "404"],
   ];
-  if (readToken) results.push(["/v2/view with the read token", await get("/v2/view", readToken), "200 or no_data"]);
+  // The token goes only to a host that answered as Headroom's Worker does
+  const looksRight = results.every(([, got, want]) => got === want);
+  if (readToken && looksRight) results.push(["/v2/view with the read token", await get("/v2/view", readToken), "200 or no_data"]);
+  if (readToken && !looksRight) console.log("  (the read token isn't sent: the checks without one didn't answer as expected)");
   let failed = false;
   for (const [what, got, want] of results) {
     console.log(`  ${got === want ? "ok  " : "FAIL"} ${what}: ${got} (expected ${want})`);
@@ -259,6 +295,9 @@ function showTokens(made: { name: string; role: string; token: string }[]): void
 async function setup(args: string[]): Promise<void> {
   const { devices, account: chosen } = setupArgs(args);
   if (devices.length === 0) throw new Refusal("Name the devices: setup --read <name,…> --write <name,…> [--account <ID>]");
+  // The names, and whether the list fits a secret, before anything is made (checked again below with the list then known)
+  const known = knownTokens();
+  checkSecretSize((await makeTokens(devices.filter((d) => !known?.some((e) => e.name === d.name)), known ?? [])).list);
 
   // 1. The account and the database. A setup cut short goes on with what it wrote (marked as in progress); a server set up
   // already is left alone
@@ -305,14 +344,16 @@ async function setup(args: string[]): Promise<void> {
     config = setTomlValue(config, "database_id", id, true);
     writeAtomic(PROD, config);
   }
-  // The names are checked before anything else is made
-  finishPending();
-  const kept = readTokens();
-  const fresh = devices.filter((d) => !kept?.some((e) => e.name === d.name));
-  await makeTokens(fresh, kept ?? []);
+  // The names are checked before anything else is made (a list a store left unconfirmed is stored only once the host is known)
+  const before = knownTokens();
+  const fresh = devices.filter((d) => !before?.some((e) => e.name === d.name));
+  checkSecretSize((await makeTokens(fresh, before ?? [])).list);
 
-  // 2. The tables (a new database: nothing runs on it yet, so every migration goes before the deploy), 3. the Worker, 4. its host
-  applyMigrations();
+  // 2. The tables. A new database: nothing runs on it yet, so every migration goes before the deploy. A setup cut short after its
+  // deploy: its Worker runs on the database, so new migrations go in the order their headers give, as in upgrade
+  const plan = workerExists() ? upgradePlan(migrationFiles(), appliedMigrations(readApplied())) : undefined;
+  if (!plan || plan.before.length) applyMigrations();
+  // 3. The Worker, 4. its host
   let host = tomlValue(config, "ALLOWED_HOST");
   if (!host) {
     host = workersHost(deploy());
@@ -321,7 +362,20 @@ async function setup(args: string[]): Promise<void> {
     writeAtomic(PROD, config);
     console.log(`Set ALLOWED_HOST to ${host}`);
   }
-  deploy();
+  // The host the Worker answers on, as this deploy gives it, must be ALLOWED_HOST: nothing is stored or sent for another host
+  const deployedHost = workersHost(deploy());
+  if (deployedHost !== host) {
+    throw new Refusal(
+      `ALLOWED_HOST in wrangler.prod.toml is ${host}, but this deploy gives ${deployedHost ?? "no workers.dev host"}: set ALLOWED_HOST to the Worker's host, then run setup again`,
+    );
+  }
+  if (plan?.after.length) {
+    console.log(`Applying after the deploy: ${plan.after.join(", ")}`);
+    applyMigrations();
+  }
+  // The Worker is this one: a list a store left unconfirmed is stored now
+  finishPending();
+  const kept = readTokens();
 
   // 5, 6. The tokens
   if (kept === undefined && hasSecret(wrangler(["secret", "list", "--format", "json", ...PROD_ARGS], { capture: true }), "TOKENS")) {
@@ -407,12 +461,7 @@ async function upgrade(): Promise<void> {
   if (setupInProgress(config)) throw new Refusal("The setup hasn't finished: run setup again");
   const host = tomlValue(config, "ALLOWED_HOST");
   if (!host) throw new Refusal("ALLOWED_HOST isn't set in wrangler.prod.toml: run setup");
-  const applied = appliedMigrations(
-    wrangler(["d1", "execute", NAME, "--remote", "--json", "--command", "SELECT name FROM d1_migrations ORDER BY id", ...PROD_ARGS], {
-      capture: true,
-    }),
-  );
-  const plan = upgradePlan(migrationFiles(), applied);
+  const plan = upgradePlan(migrationFiles(), appliedMigrations(readApplied()));
   if (plan.before.length) {
     console.log(`Applying ${plan.before.join(", ")}`);
     applyMigrations();

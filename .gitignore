@@ -19,6 +19,7 @@ packages/worker/tokens.pending.json
 packages/worker/tokens.pending.json.tmp
 packages/worker/server.lock
 packages/worker/wrangler.prod.toml.tmp
+packages/worker/*.tmp
 # Local editor settings
 .claude/
 # Provider logos for the Scriptable widget (third-party trademarks) and the script built with them
