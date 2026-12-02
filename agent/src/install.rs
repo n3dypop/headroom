@@ -110,6 +110,16 @@ fn lock_is_held(lock: &File, home: &Path) -> Result<bool, String> {
 /// The request names the agent's session: one held by another command (agent.lock with no session) is never stopped, and a request
 /// that outlives this wait stops that agent only (an agent started later drops it)
 pub fn stop(home: &Path, wait: Duration) -> Result<bool, String> {
+    stop_with(home, wait, false)
+}
+
+/// Like `stop`, but a request that outlives the wait is withdrawn: the agent keeps running and nothing changed (for install, which
+/// would otherwise fail and leave an agent that stops later with nothing to start it again)
+pub fn stop_or_leave_running(home: &Path, wait: Duration) -> Result<bool, String> {
+    stop_with(home, wait, true)
+}
+
+fn stop_with(home: &Path, wait: Duration, withdraw: bool) -> Result<bool, String> {
     if matches!(home.try_exists(), Ok(false)) {
         return Ok(false);
     }
@@ -138,8 +148,14 @@ pub fn stop(home: &Path, wait: Duration) -> Result<bool, String> {
     std::fs::write(home.join(STOP_FILE), &session)
         .map_err(|_| "Cannot write the stop request".to_string())?;
     let result = wait_for_release(&lock, home, wait);
-    if result.is_ok() && std::fs::read_to_string(home.join(STOP_FILE)).is_ok_and(|s| s == session) {
+    let ours = || std::fs::read_to_string(home.join(STOP_FILE)).is_ok_and(|s| s == session);
+    if (result.is_ok() || withdraw) && ours() {
         let _ = std::fs::remove_file(home.join(STOP_FILE));
+    }
+    if withdraw && result.is_err() {
+        return Err(
+            "The agent is in a fetch, so it was left running and nothing changed; run this again when the fetch ends".into(),
+        );
     }
     result
 }
@@ -337,12 +353,17 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 pub fn install(home: &Path, cfg: &Config) -> Result<Vec<String>, String> {
     crate::config::check_home(home)?;
-    stop(home, STOP_WAIT)?;
+    stop_or_leave_running(home, STOP_WAIT)?;
     // Copies an earlier update renamed aside (Windows), now that nothing holds them
     crate::update::remove_aside(&bin_dir(home));
     copy_binaries(home)?;
     register(home, cfg)?;
-    let started = start(home)?;
+    let mut started = start(home)?;
+    if !started {
+        // Started by another command after the stop, maybe from the executables before the copy: started again from these
+        stop_or_leave_running(home, STOP_WAIT)?;
+        started = start(home)?;
+    }
     let cli = bin_dir(home).join(exe("headroom"));
     let mut lines = vec![
         format!("Executables: {}", bin_dir(home).display()),

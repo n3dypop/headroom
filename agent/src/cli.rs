@@ -84,6 +84,11 @@ pub fn run(args: Vec<String>) -> i32 {
             println!("headroom {}", env!("CARGO_PKG_VERSION"));
             0
         }
+        // The protocol this agent talks to the server with (headroom update of an earlier version asks the new one)
+        Some("--protocol") => {
+            println!("{}", crate::push::AGENT_PROTOCOL);
+            0
+        }
         Some("help") | Some("--help") | Some("-h") | None => {
             println!("{HELP}");
             0

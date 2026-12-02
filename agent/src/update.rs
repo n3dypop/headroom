@@ -2,16 +2,21 @@
 //!
 //! - It asks GitHub which release is the newest (https, a small answer, a generic User-Agent, nothing about the user, their server
 //!   or their token). `--check` only says whether a newer one is out.
-//! - A release whose notes carry `headroom: planned-stop` isn't installed this way (the server and every PC are updated together,
-//!   docs/install.md section 4).
 //! - The package for this platform, its checksum record and the release's signature over that record are downloaded (addresses
 //!   built from the checked version alone). The package is used only when the record is exactly the package's and the signature
 //!   verifies with the release signing key built in here (the one in release-signing.pub.pem).
-//! - It is unpacked with the system's `tar` into a new folder in HEADROOM_HOME, its `headroom` must say it is that version, and
-//!   the executables in use are copied to `previous/` in HEADROOM_HOME first (to go back: `previous/headroom install`).
+//! - It is unpacked with the system's `tar` into a new folder of this user's only in the system's temporary folder, and its
+//!   `headroom` must say it is that version. A version that talks to the server with another protocol isn't installed this way:
+//!   the server goes first, and a planned stop (whose new Worker refuses older agents, so it always comes with a new protocol)
+//!   needs steps on every PC before the install (docs/install.md, section 4). The protocol is the new program's own answer, so it
+//!   is covered by the signature and can't be skipped by going past a release.
+//! - One update runs at a time (update.lock in HEADROOM_HOME), only from the installed `headroom`, and only while that is still
+//!   the version this program is. The executables in use are copied to `previous/` in HEADROOM_HOME first (to go back:
+//!   `previous/headroom install`).
 //! - Then the new package's own `install` runs: it stops the agent (after its current fetch), copies the executables to `bin/`,
-//!   registers autostart and starts the agent. On Windows this program is renamed aside first when it is the one in `bin/` (a
-//!   running program can't be replaced; the copy aside is deleted by a later update or install).
+//!   registers autostart and starts the agent. On Windows this program is renamed aside first (a running program can't be
+//!   replaced; the copy aside is deleted by a later update or install). If that install fails, the agent is put back as it was:
+//!   started again when nothing was replaced, or the version before installed again from `previous/`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,10 +32,10 @@ const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 64 * 1024 * 1024;
 /// The record and its signature are a few dozen bytes
 const MAX_RECORD_BYTES: u64 = 1024;
-/// The line in a release's notes saying it needs a planned stop
-pub const PLANNED_STOP_MARK: &str = "headroom: planned-stop";
 /// The folder in HEADROOM_HOME that keeps the executables an update replaced
 pub const PREVIOUS_DIR: &str = "previous";
+/// Held while an update runs (one at a time)
+const UPDATE_LOCK: &str = "update.lock";
 
 /// The release signing key's public half (P-256: X, then Y), as in release-signing.pub.pem at the repository's root
 pub const PUBLIC_KEY: [u8; 64] = [
@@ -65,18 +70,15 @@ fn show((a, b, c): Version) -> String {
     format!("{a}.{b}.{c}")
 }
 
-/// The newest release in GitHub's answer when it is newer than `own`: its version, and whether its notes ask for a planned stop.
-/// A draft, a prerelease or a tag other than vX.Y.Z is left out
-pub fn newer_release(answer: &Value, own: Version) -> Option<(Version, bool)> {
+/// The newest release in GitHub's answer when it is newer than `own`. A draft, a prerelease or a tag other than vX.Y.Z is left out
+pub fn newer_release(answer: &Value, own: Version) -> Option<Version> {
     if answer.get("draft") != Some(&Value::Bool(false))
         || answer.get("prerelease") != Some(&Value::Bool(false))
     {
         return None;
     }
     let v = parse_version(answer.get("tag_name")?.as_str()?.strip_prefix('v')?)?;
-    let notes = answer.get("body").and_then(Value::as_str).unwrap_or("");
-    let planned = notes.lines().any(|l| l.trim() == PLANNED_STOP_MARK);
-    (v > own).then_some((v, planned))
+    (v > own).then_some(v)
 }
 
 /// The agent's package of version `v` for an OS and CPU (Rust's names), or None where there is none
@@ -193,8 +195,10 @@ fn tar() -> PathBuf {
     }
 }
 
-/// A new folder of this user's only
-fn new_private_dir(path: &Path) -> Result<(), String> {
+/// A new, empty folder only this user can write in, in the system's temporary folder (this user's own on Windows and macOS). On
+/// macOS any access list it inherited is cleared and checked gone, with its owner and mode
+fn new_private_dir() -> Result<PathBuf, String> {
+    let path = std::env::temp_dir().join(format!("headroom-update-{}", crate::time::now_ms()));
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut b = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -202,8 +206,72 @@ fn new_private_dir(path: &Path) -> Result<(), String> {
         use std::os::unix::fs::DirBuilderExt;
         b.mode(0o700);
     }
-    b.create(path)
-        .map_err(|e| format!("Cannot create {} ({e})", path.display()))
+    b.create(&path)
+        .map_err(|e| format!("Cannot create {} ({e})", path.display()))?;
+    if !private_and_empty(&path) {
+        let _ = std::fs::remove_dir_all(&path);
+        return Err(format!(
+            "{} isn't a folder of this user's only, so the update wasn't unpacked there",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "macos")]
+fn private_and_empty(path: &Path) -> bool {
+    use std::ffi::{CString, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::MetadataExt;
+    const ACL_TYPE_EXTENDED: u32 = 0x0000_0100;
+    const ACL_FIRST_ENTRY: i32 = 0;
+    unsafe extern "C" {
+        fn acl_init(count: i32) -> *mut c_void;
+        fn acl_set_file(path: *const std::ffi::c_char, kind: u32, acl: *mut c_void) -> i32;
+        fn acl_get_file(path: *const std::ffi::c_char, kind: u32) -> *mut c_void;
+        fn acl_get_entry(acl: *mut c_void, id: i32, entry: *mut *mut c_void) -> i32;
+        fn acl_free(p: *mut c_void) -> i32;
+        fn getuid() -> u32;
+    }
+    let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: `c` is a NUL-terminated path that lives through these calls; every ACL these functions return is freed once, and the
+    // entry pointer is only written by acl_get_entry
+    let no_acl = unsafe {
+        let none = acl_init(0);
+        if !none.is_null() {
+            acl_set_file(c.as_ptr(), ACL_TYPE_EXTENDED, none);
+            acl_free(none);
+        }
+        let acl = acl_get_file(c.as_ptr(), ACL_TYPE_EXTENDED);
+        if acl.is_null() {
+            true
+        } else {
+            let mut entry: *mut c_void = std::ptr::null_mut();
+            let has_entry = acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) == 0;
+            acl_free(acl);
+            !has_entry
+        }
+    };
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    // SAFETY: getuid has no arguments and can't fail
+    let me = unsafe { getuid() };
+    no_acl
+        && meta.is_dir()
+        && meta.uid() == me
+        && meta.mode() & 0o7777 == 0o700
+        && std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_none())
+}
+
+/// Windows: the folder is new (creating it fails if it exists) in this user's temporary folder, which only this user, the system
+/// and administrators can open
+#[cfg(not(target_os = "macos"))]
+fn private_and_empty(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+        && std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_none())
 }
 
 /// The copies of this program an earlier update renamed aside in `bin` (`headroom.exe.<ms>.old`), deleted when nothing holds them
@@ -223,7 +291,7 @@ pub fn remove_aside(bin: &Path) {
     }
 }
 
-/// The executables in use, copied to `previous/` (replacing what an earlier update kept there)
+/// The executables in use, copied to `previous/` (replacing what an earlier update kept there; each whole or not at all)
 fn keep_previous(home: &Path) -> Result<PathBuf, String> {
     let bin = crate::install::bin_dir(home);
     let previous = home.join(PREVIOUS_DIR);
@@ -231,18 +299,47 @@ fn keep_previous(home: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("Cannot create {} ({e})", previous.display()))?;
     for name in ["headroom", "headroomw"] {
         let from = bin.join(exe(name));
-        if !from.is_file() {
-            continue;
-        }
-        std::fs::copy(&from, previous.join(exe(name))).map_err(|e| {
-            format!(
-                "Cannot keep {} in {} ({e})",
-                from.display(),
-                previous.display()
-            )
-        })?;
+        let to = previous.join(exe(name));
+        let tmp = previous.join(format!("{}.new", exe(name)));
+        std::fs::copy(&from, &tmp)
+            .and_then(|_| std::fs::rename(&tmp, &to))
+            .map_err(|e| {
+                format!(
+                    "Cannot keep {} in {} ({e})",
+                    from.display(),
+                    previous.display()
+                )
+            })?;
     }
     Ok(previous)
+}
+
+/// What `program --version` says it is ("headroom X.Y.Z")
+fn version_of(program: &Path) -> Result<Version, String> {
+    let says = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Couldn't run {} ({e})", program.display()))?;
+    String::from_utf8_lossy(&says.stdout)
+        .trim()
+        .strip_prefix("headroom ")
+        .and_then(parse_version)
+        .ok_or_else(|| format!("{} didn't say its version", program.display()))
+}
+
+/// The protocol `program` talks to the server with (`headroom --protocol`)
+fn protocol_of(program: &Path) -> Result<String, String> {
+    let says = Command::new(program)
+        .arg("--protocol")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Couldn't run {} ({e})", program.display()))?;
+    let p = String::from_utf8_lossy(&says.stdout).trim().to_string();
+    if !says.status.success() || p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(format!("{} didn't say its protocol", program.display()));
+    }
+    Ok(p)
 }
 
 fn usage() -> i32 {
@@ -273,9 +370,17 @@ pub fn run(args: &[String], home: &Path) -> i32 {
 fn update(home: &Path, check_only: bool) -> Result<Vec<String>, String> {
     crate::config::check_home(home)?;
     let own = own_version();
+    let bin = crate::install::bin_dir(home);
+    let installed = bin.join(exe("headroom"));
+    if !check_only && !is_this_program(&installed) {
+        return Err(format!(
+            "Run the installed headroom to update it: {} update",
+            installed.display()
+        ));
+    }
     let answer: Value = serde_json::from_slice(&get(LATEST, MAX_ANSWER_BYTES)?)
         .map_err(|_| "Couldn't read GitHub's answer".to_string())?;
-    let Some((v, planned_stop)) = newer_release(&answer, own) else {
+    let Some(v) = newer_release(&answer, own) else {
         return Ok(vec![format!(
             "Headroom {} is the newest release",
             show(own)
@@ -288,12 +393,6 @@ fn update(home: &Path, check_only: bool) -> Result<Vec<String>, String> {
             show(own)
         )]);
     }
-    if planned_stop {
-        return Err(format!(
-            "Headroom {} needs a planned stop (the server and every PC are updated together): follow docs/install.md, section 4",
-            show(v)
-        ));
-    }
     let name = package_name(v)
         .ok_or("There is no package of the agent for this platform: build it from source")?;
     let base = format!("{DOWNLOAD}v{}/{name}", show(v));
@@ -304,16 +403,34 @@ fn update(home: &Path, check_only: bool) -> Result<Vec<String>, String> {
         return Err("The download didn't carry the release's signature, so it wasn't used".into());
     }
 
-    let bin = crate::install::bin_dir(home);
+    // One update at a time, and only over the version this program is (another update may have installed one meanwhile)
+    let lock_path = home.join(UPDATE_LOCK);
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| format!("Cannot open {} ({e})", lock_path.display()))?;
+    if lock.try_lock().is_err() {
+        return Err("Another update is running".into());
+    }
+    let now = version_of(&installed)?;
+    if now != own {
+        return Err(format!(
+            "Headroom {} was installed meanwhile: run headroom update again",
+            show(now)
+        ));
+    }
     remove_aside(&bin);
-    let staging = home.join(format!("update-{}", crate::time::now_ms()));
-    new_private_dir(&staging)?;
+    let staging = new_private_dir()?;
     let result = install_from(home, &staging, &name, &package, v);
     let _ = std::fs::remove_dir_all(&staging);
+    drop(lock);
     result
 }
 
-/// Unpacks the checked package in `staging`, checks its version, keeps the executables in use and runs its `install`
+/// Unpacks the checked package in `staging`, checks its version and protocol, keeps the executables in use and runs its `install`;
+/// if that fails, puts the agent back as it was
 fn install_from(
     home: &Path,
     staging: &Path,
@@ -322,11 +439,19 @@ fn install_from(
     v: Version,
 ) -> Result<Vec<String>, String> {
     let new = unpack(staging, name, package, v)?;
+    let theirs = protocol_of(&new)?;
+    if theirs != crate::push::AGENT_PROTOCOL {
+        return Err(format!(
+            "Headroom {} talks to the server with another protocol ({} → {theirs}): update by hand as in docs/install.md, section 4 (the server first, and a planned stop if the release asks for one)",
+            show(v),
+            crate::push::AGENT_PROTOCOL
+        ));
+    }
     let previous = keep_previous(home)?;
     let bin = crate::install::bin_dir(home);
     let installed = bin.join(exe("headroom"));
-    // Windows can't replace a running program, but can rename it: this one is put aside when it is the installed one
-    let aside = if cfg!(windows) && is_this_program(&installed) {
+    // Windows can't replace a running program, but can rename it: this one (the installed one) is put aside
+    let aside = if cfg!(windows) {
         let to = bin.join(format!("{}.{}.old", exe("headroom"), crate::time::now_ms()));
         std::fs::rename(&installed, &to)
             .map_err(|e| format!("Cannot rename {} ({e})", installed.display()))?;
@@ -339,23 +464,63 @@ fn install_from(
         .current_dir(home)
         .status()
         .is_ok_and(|s| s.success());
-    if !ok {
+    if ok {
+        return Ok(vec![format!(
+            "Updated Headroom to {} (the version before is kept in {})",
+            show(v),
+            previous.display()
+        )]);
+    }
+    let failed = format!("Couldn't install Headroom {} (see above).", show(v));
+    Err(match put_back(home, &previous, aside.as_deref()) {
+        Ok(how) => format!("{failed} {how}"),
+        Err(e) => format!(
+            "{failed} {e}. The version before is kept in {}: run its headroom install",
+            previous.display()
+        ),
+    })
+}
+
+/// After a failed install: when nothing in `bin` was replaced, this program goes back in place (Windows) and the agent is started
+/// again (an install stopped it, or a stop it asked for may still end it); otherwise the version kept in `previous` is installed
+/// again (its install stops, copies, registers and starts)
+fn put_back(home: &Path, previous: &Path, aside: Option<&Path>) -> Result<String, String> {
+    let bin = crate::install::bin_dir(home);
+    let same = |name: &str, alt: Option<&Path>| {
+        let kept = std::fs::read(previous.join(exe(name))).ok();
+        let now = std::fs::read(bin.join(exe(name)))
+            .ok()
+            .or_else(|| alt.and_then(|a| std::fs::read(a).ok()));
+        kept.is_some() && kept == now
+    };
+    let installed = bin.join(exe("headroom"));
+    let unchanged = (installed.exists() || aside.is_some())
+        && same("headroom", aside.filter(|_| !installed.exists()))
+        && same("headroomw", None);
+    if unchanged {
+        if let Some(aside) = aside
+            && !installed.exists()
+        {
+            std::fs::rename(aside, &installed)
+                .map_err(|e| format!("Couldn't put {} back ({e})", installed.display()))?;
+        }
+        crate::install::start(home)?;
+        return Ok("Nothing was replaced, and the agent runs as before".into());
+    }
+    let back = Command::new(previous.join(exe("headroom")))
+        .arg("install")
+        .current_dir(home)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !back {
         if let Some(aside) = aside
             && !installed.exists()
         {
             let _ = std::fs::rename(aside, &installed);
         }
-        return Err(format!(
-            "Couldn't install Headroom {} (see above). The version before is kept in {}: run its headroom install to go back",
-            show(v),
-            previous.display()
-        ));
+        return Err("Going back didn't work either (see above)".into());
     }
-    Ok(vec![format!(
-        "Updated Headroom to {} (the version before is kept in {})",
-        show(v),
-        previous.display()
-    )])
+    Ok("The version before was installed again".into())
 }
 
 /// Unpacks the checked package in `staging` with the system's tar; its `headroom` must say it is version `v`. Returns its path
@@ -379,12 +544,7 @@ fn unpack(staging: &Path, name: &str, package: &[u8], v: Version) -> Result<Path
         return Err("Couldn't unpack the package".into());
     }
     let new = staging.join(package_folder(name)).join(exe("headroom"));
-    let says = Command::new(&new)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("Couldn't run the new version ({e})"))?;
-    if String::from_utf8_lossy(&says.stdout).trim() != format!("headroom {}", show(v)) {
+    if version_of(&new).ok() != Some(v) {
         return Err("The package's program isn't the version it was named as".into());
     }
     Ok(new)
@@ -532,11 +692,11 @@ mod tests {
         let rel = |tag: &str, body: &str| json!({ "tag_name": tag, "draft": false, "prerelease": false, "body": body });
         assert_eq!(
             newer_release(&rel("v0.3.3", "notes"), (0, 3, 2)),
-            Some(((0, 3, 3), false))
+            Some((0, 3, 3))
         );
         assert_eq!(
             newer_release(&rel("v1.0.0", ""), (0, 3, 2)),
-            Some(((1, 0, 0), false))
+            Some((1, 0, 0))
         );
         assert_eq!(newer_release(&rel("v0.3.2", ""), (0, 3, 2)), None);
         assert_eq!(newer_release(&rel("v0.3.1", ""), (0, 3, 2)), None);
@@ -551,21 +711,6 @@ mod tests {
         assert_eq!(
             newer_release(&json!({ "tag_name": "v0.3.3" }), (0, 3, 2)),
             None
-        );
-        // The planned stop is a line of its own in the notes
-        assert_eq!(
-            newer_release(
-                &rel("v0.4.0", "Changes\n\nheadroom: planned-stop\n"),
-                (0, 3, 2)
-            ),
-            Some(((0, 4, 0), true))
-        );
-        assert_eq!(
-            newer_release(
-                &rel("v0.4.0", "No headroom: planned-stop needed"),
-                (0, 3, 2)
-            ),
-            Some(((0, 4, 0), false))
         );
     }
 
@@ -603,15 +748,36 @@ mod tests {
         let record = get(&format!("{base}.sha256"), MAX_RECORD_BYTES).unwrap();
         let signature = get(&format!("{base}.sha256.sig"), MAX_RECORD_BYTES).unwrap();
         assert!(genuine(&PUBLIC_KEY, &name, &package, &record, &signature));
-        let dir = crate::test_util::TempHome::new("update-published");
+        let dir = new_private_dir().unwrap();
         assert!(unpack(&dir, &name, &package, v).unwrap().is_file());
         assert!(
             unpack(&dir, &name, &package, (0, 3, 3)).is_err(),
             "named as another version"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
         let answer: Value =
             serde_json::from_slice(&get(LATEST, MAX_ANSWER_BYTES).unwrap()).unwrap();
         assert!(newer_release(&answer, (0, 3, 1)).is_some());
+    }
+
+    #[test]
+    fn the_unpacking_folder_is_new_private_and_empty() {
+        let a = new_private_dir().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        let b = new_private_dir().unwrap();
+        assert_ne!(a, b);
+        assert!(private_and_empty(&a));
+        std::fs::write(a.join("x"), b"x").unwrap();
+        assert!(!private_and_empty(&a), "not empty");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&b, std::fs::Permissions::from_mode(0o770)).unwrap();
+            assert!(!private_and_empty(&b), "others may write");
+        }
+        for d in [a, b] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 
     #[test]
