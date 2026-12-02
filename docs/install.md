@@ -565,7 +565,8 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      the top of the tray menu. Choosing it installs that version: Headroom downloads the release's program, uses it only if the
      release's signature on it checks out (a file changed on the way, or another version's, is refused), puts it in place of its own
      program (the one before is renamed aside, and deleted when Headroom starts a day or more later) and starts again from it. The folder Headroom runs from
-     must be one you can write to (not under Program Files). When it can't install, a notification says why, and a click on it opens
+     must be one you can write to and other users can't (not under Program Files, and not a shared folder: as for any program,
+     others who can add files next to it could also put in files it loads). When it can't install, a notification says why, and a click on it opens
      the release's page. Only the program is replaced, not the README or docs from the package. The first version that can update
      itself (after 0.3.1) is installed by hand. What it knows is kept in `update.json` beside the settings.
    - **The last values:** Headroom keeps the last view it read in `view-cache.json` beside its settings (the server's address, when

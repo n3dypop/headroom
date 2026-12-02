@@ -240,10 +240,29 @@ pub fn no_more_switches() -> std::sync::MutexGuard<'static, bool> {
     ending
 }
 
+/** `path` (a full path, as current_exe gives) for Windows' own calls, ending in a 0: past what a plain path allows (as std
+ * does, from 248 characters), in the \\?\ form, so a program in a deep folder can still be updated */
+fn long_path(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    let raw: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let starts = |p: &str| raw.starts_with(&p.encode_utf16().collect::<Vec<_>>());
+    let mut out: Vec<u16> = Vec::with_capacity(raw.len() + 9);
+    if raw.len() < 248 || starts(r"\\?\") {
+        out.extend(&raw);
+    } else if starts(r"\\") {
+        out.extend(r"\\?\UNC\".encode_utf16());
+        out.extend(&raw[2..]);
+    } else {
+        out.extend(r"\\?\".encode_utf16());
+        out.extend(&raw);
+    }
+    out.push(0);
+    out
+}
+
 /** Creates the new program's file: new (one already there, maybe put by someone else, is refused), open to no one else while it
  * is written, and from the start open only to its owner (this user), until it is given the program's access list */
 fn create_staged(path: &Path) -> Option<std::fs::File> {
-    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
@@ -254,7 +273,7 @@ fn create_staged(path: &Path) -> Option<std::fs::File> {
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE,
     };
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let wide = long_path(path);
     unsafe {
         let mut sd = PSECURITY_DESCRIPTOR::default();
         // The owner only, not inherited from the folder
@@ -288,7 +307,6 @@ fn create_staged(path: &Path) -> Option<std::fs::File> {
  * `from` inherits them (so a change to the folder's reaches it as it did the program before), else none. A drive without access
  * lists (FAT, exFAT) has nothing to keep */
 fn match_access(from: &Path, f: &std::fs::File) -> bool {
-    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
@@ -304,7 +322,7 @@ fn match_access(from: &Path, f: &std::fs::File) -> bool {
     /** FILE_PERSISTENT_ACLS: the drive keeps access lists */
     const PERSISTENT_ACLS: u32 = 0x8;
     let handle = HANDLE(f.as_raw_handle());
-    let wide: Vec<u16> = from.as_os_str().encode_wide().chain([0]).collect();
+    let wide = long_path(from);
     unsafe {
         let mut flags = 0u32;
         if GetVolumeInformationByHandleW(handle, None, None, None, Some(&mut flags), None).is_err()
@@ -355,13 +373,13 @@ fn match_access(from: &Path, f: &std::fs::File) -> bool {
 
 /** Renames the open file `f` to `to` (a full path), so the file renamed is the one written */
 fn rename_handle(f: &std::fs::File, to: &Path) -> bool {
-    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
         FileRenameInfo, SetFileInformationByHandle, FILE_RENAME_INFO,
     };
-    let name: Vec<u16> = to.as_os_str().encode_wide().collect();
+    let mut name = long_path(to);
+    name.pop();
     let at = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
     let size = at + (name.len() + 1) * 2;
     // u64s, for the struct's alignment
@@ -700,6 +718,32 @@ mod tests {
             let _ = LocalFree(Some(HLOCAL(sd.0)));
             control & SE_DACL_PROTECTED.0 != 0
         }
+    }
+
+    #[test]
+    fn a_long_path_takes_the_form_for_long_paths() {
+        let text = |p: &str| String::from_utf16(&long_path(Path::new(p))).unwrap();
+        assert_eq!(text(r"C:\x\a.exe"), "C:\\x\\a.exe\0");
+        let deep = format!(r"C:\{}\a.exe", "d".repeat(250));
+        assert_eq!(text(&deep), format!(r"\\?\{deep}") + "\0");
+        let share = format!(r"\\host\share\{}\a.exe", "d".repeat(250));
+        assert_eq!(text(&share), format!(r"\\?\UNC\{}", &share[2..]) + "\0");
+        assert_eq!(text(&format!(r"\\?\{deep}")), format!(r"\\?\{deep}") + "\0");
+    }
+
+    #[test]
+    fn a_program_in_a_deep_folder_is_replaced_too() {
+        let dir = std::env::temp_dir()
+            .join(format!("headroom-deep-{}", std::process::id()))
+            .join("d".repeat(120))
+            .join("e".repeat(120));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("app.exe");
+        assert!(exe.as_os_str().len() > 250);
+        std::fs::write(&exe, b"old").unwrap();
+        replace(&exe, b"new", 7, identity(&exe)).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap().parent().unwrap());
     }
 
     #[test]
