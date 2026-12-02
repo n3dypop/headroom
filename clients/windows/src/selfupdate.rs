@@ -33,8 +33,8 @@ pub const RESTART_CODE: i32 = 75;
 pub const AFTER: &str = "HEADROOM_DESKTOP_AFTER";
 /** A copy renamed aside is kept this long (to go back by hand) */
 const KEEP_ASIDE_MS: u64 = 24 * 3_600_000;
-/** Access for the new program's file while it is written and renamed: write, its access list (WRITE_DAC), and delete (for the
- * rename) */
+/** Access for the new program's file while it is written and renamed: write, its access list (WRITE_DAC; READ_CONTROL comes with
+ * the write), and delete (for the rename) */
 const WRITE_AND_DELETE: u32 = 0x0012_0116 | 0x0004_0000 | 0x0001_0000;
 
 /** The release's program for a version tag vX.Y.Z (None for any other tag) */
@@ -240,9 +240,54 @@ pub fn no_more_switches() -> std::sync::MutexGuard<'static, bool> {
     ending
 }
 
-/** Gives the open file `f` the access list of `from` (as its own, not inherited from the folder), so who may change the program
- * stays as it was */
-fn copy_access(from: &Path, f: &std::fs::File) -> bool {
+/** Creates the new program's file: new (one already there, maybe put by someone else, is refused), open to no one else while it
+ * is written, and from the start open only to its owner (this user), until it is given the program's access list */
+fn create_staged(path: &Path) -> Option<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::FromRawHandle;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_MODE,
+    };
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    unsafe {
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // The owner only, not inherited from the folder
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            w!("D:P(A;;FA;;;OW)"),
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )
+        .ok()?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
+        let h = CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            WRITE_AND_DELETE,
+            FILE_SHARE_MODE(0),
+            Some(&sa),
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        );
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        Some(std::fs::File::from_raw_handle(h.ok()?.0))
+    }
+}
+
+/** Gives the open file `f` the access list `from` has, kept the same way: its own entries, and the folder's inherited when
+ * `from` inherits them (so a change to the folder's reaches it as it did the program before), else none. A drive without access
+ * lists (FAT, exFAT) has nothing to keep */
+fn match_access(from: &Path, f: &std::fs::File) -> bool {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::AsRawHandle;
     use windows::core::PCWSTR;
@@ -251,10 +296,24 @@ fn copy_access(from: &Path, f: &std::fs::File) -> bool {
         GetNamedSecurityInfoW, SetSecurityInfo, SE_FILE_OBJECT,
     };
     use windows::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        GetSecurityDescriptorControl, ACL, DACL_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
+        UNPROTECTED_DACL_SECURITY_INFORMATION,
     };
+    use windows::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    /** FILE_PERSISTENT_ACLS: the drive keeps access lists */
+    const PERSISTENT_ACLS: u32 = 0x8;
+    let handle = HANDLE(f.as_raw_handle());
     let wide: Vec<u16> = from.as_os_str().encode_wide().chain([0]).collect();
     unsafe {
+        let mut flags = 0u32;
+        if GetVolumeInformationByHandleW(handle, None, None, None, Some(&mut flags), None).is_err()
+        {
+            return false;
+        }
+        if flags & PERSISTENT_ACLS == 0 {
+            return true;
+        }
         let mut dacl: *mut ACL = std::ptr::null_mut();
         let mut sd = PSECURITY_DESCRIPTOR::default();
         if GetNamedSecurityInfoW(
@@ -271,16 +330,24 @@ fn copy_access(from: &Path, f: &std::fs::File) -> bool {
         {
             return false;
         }
-        let ok = SetSecurityInfo(
-            HANDLE(f.as_raw_handle()),
-            SE_FILE_OBJECT,
-            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-            None,
-            None,
-            Some(dacl),
-            None,
-        )
-        .is_ok();
+        let (mut control, mut revision) = (0u16, 0u32);
+        let ok = GetSecurityDescriptorControl(sd, &mut control, &mut revision).is_ok() && {
+            let how = if control & SE_DACL_PROTECTED.0 != 0 {
+                PROTECTED_DACL_SECURITY_INFORMATION
+            } else {
+                UNPROTECTED_DACL_SECURITY_INFORMATION
+            };
+            SetSecurityInfo(
+                handle,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | how,
+                None,
+                None,
+                Some(dacl),
+                None,
+            )
+            .is_ok()
+        };
         let _ = LocalFree(Some(HLOCAL(sd.0)));
         ok
     }
@@ -319,20 +386,13 @@ fn rename_handle(f: &std::fs::File, to: &Path) -> bool {
  * failure) */
 fn replace(exe: &Path, new: &[u8], ms: u64, own: Option<(u64, u64, u64)>) -> Result<(), Failed> {
     use std::io::Write;
-    use std::os::windows::fs::OpenOptionsExt;
     let name = exe
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or(Failed::Folder)?;
     let staged = exe.with_file_name(format!("{name}.new"));
     let old = aside(exe, ms).ok_or(Failed::Folder)?;
-    let Ok(mut f) = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .access_mode(WRITE_AND_DELETE)
-        .share_mode(0)
-        .open(&staged)
-    else {
+    let Some(mut f) = create_staged(&staged) else {
         return Err(Failed::Folder);
     };
     // Checked once this app holds the new file: a copy in another Windows session that switched first is seen here, and one
@@ -343,7 +403,7 @@ fn replace(exe: &Path, new: &[u8], ms: u64, own: Option<(u64, u64, u64)>) -> Res
         return Err(Failed::Changed);
     }
     let written = f.write_all(new).and_then(|_| f.sync_all());
-    let switched = written.is_ok() && copy_access(exe, &f) && {
+    let switched = written.is_ok() && match_access(exe, &f) && {
         if std::fs::rename(exe, &old).is_err() {
             false
         } else if rename_handle(&f, exe) {
@@ -611,6 +671,37 @@ mod tests {
         }
     }
 
+    fn dacl_protected(path: &Path) -> bool {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+        use windows::Win32::Security::{
+            GetSecurityDescriptorControl, ACL, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+            SE_DACL_PROTECTED,
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        unsafe {
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            assert!(GetNamedSecurityInfoW(
+                PCWSTR(wide.as_ptr()),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                None,
+                None,
+                Some(&mut dacl),
+                None,
+                &mut sd,
+            )
+            .is_ok());
+            let (mut control, mut revision) = (0u16, 0u32);
+            GetSecurityDescriptorControl(sd, &mut control, &mut revision).unwrap();
+            let _ = LocalFree(Some(HLOCAL(sd.0)));
+            control & SE_DACL_PROTECTED.0 != 0
+        }
+    }
+
     #[test]
     fn the_new_program_takes_the_place_and_the_old_one_is_kept_aside() {
         let dir = std::env::temp_dir().join(format!("headroom-replace-{}", std::process::id()));
@@ -621,6 +712,10 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"new");
         assert_eq!(std::fs::read(dir.join("app.exe.7.old")).unwrap(), b"old");
         assert!(!dir.join("app.exe.new").exists());
+        assert!(
+            !dacl_protected(&exe),
+            "inherits from the folder, as the program before"
+        );
         // A file already where the new one is written (maybe put by someone else): refused, and left as it was
         std::fs::write(dir.join("app.exe.new"), b"theirs").unwrap();
         assert_eq!(
