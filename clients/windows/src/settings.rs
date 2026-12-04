@@ -703,7 +703,7 @@ fn paint_sidebar(dlg: HWND, dc: HDC) {
         let name = RECT {
             left: s(50),
             top: s(18),
-            right: s(SIDE - 16),
+            right: s(SIDE - 10),
             bottom: s(44),
         };
         let end = text("Headroom", name, head, c.ink, DT_LEFT);
@@ -711,6 +711,7 @@ fn paint_sidebar(dlg: HWND, dc: HDC) {
         // In what the name leaves (Windows' text size makes both larger)
         let rest = RECT {
             left: end + s(8),
+            right: s(SIDE - 16),
             ..name
         };
         if rest.left < rest.right {
