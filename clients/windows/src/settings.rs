@@ -655,12 +655,12 @@ fn apply_theme(dlg: HWND) {
     }
 }
 
-/** The sidebar: Headroom's icon and name, then the pages, the selected one marked */
+/** The sidebar: Headroom's icon, name and version, then the pages, the selected one marked */
 fn paint_sidebar(dlg: HWND, dc: HDC) {
     let c = crate::details::colors();
     let dpi = unsafe { GetDpiForWindow(dlg) }.max(96) as i32;
     let s = |v: i32| v * dpi / 96;
-    let (_, head) = FONTS.with(Cell::get);
+    let (body, head) = FONTS.with(Cell::get);
     unsafe {
         let mut r = RECT::default();
         let _ = GetClientRect(dlg, &mut r);
@@ -679,30 +679,44 @@ fn paint_sidebar(dlg: HWND, dc: HDC) {
             let _ = DrawIconEx(dc, s(20), s(20), icon, s(22), s(22), 0, None, DI_NORMAL);
             let _ = DestroyIcon(icon);
         }
-        let text = |s_: &str, rect: RECT, font: isize, hex: &str| {
+        // Draws one line and gives the right end a left-aligned text has
+        let text = |s_: &str, rect: RECT, font: isize, hex: &str, align: DRAW_TEXT_FORMAT| {
             let old = SelectObject(dc, HGDIOBJ(font as *mut _));
             SetTextColor(dc, crate::details::colorref(hex));
             let mut t: Vec<u16> = s_.encode_utf16().collect();
-            let mut r = rect;
+            let (mut r, mut own) = (rect, rect);
+            DrawTextW(
+                dc,
+                &mut t,
+                &mut own,
+                DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT,
+            );
             DrawTextW(
                 dc,
                 &mut t,
                 &mut r,
-                DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX,
+                DT_SINGLELINE | DT_VCENTER | align | DT_NOPREFIX,
             );
             SelectObject(dc, old);
+            own.right
         };
-        text(
-            "Headroom",
-            RECT {
-                left: s(50),
-                top: s(18),
-                right: s(SIDE - 10),
-                bottom: s(44),
-            },
-            head,
-            c.ink,
-        );
+        let name = RECT {
+            left: s(50),
+            top: s(18),
+            right: s(SIDE - 10),
+            bottom: s(44),
+        };
+        let end = text("Headroom", name, head, c.ink, DT_LEFT);
+        let version = concat!("v", env!("CARGO_PKG_VERSION"));
+        // In what the name leaves (Windows' text size makes both larger)
+        let rest = RECT {
+            left: end + s(8),
+            right: s(SIDE - 16),
+            ..name
+        };
+        if rest.left < rest.right {
+            text(version, rest, body, c.sub, DT_RIGHT | DT_END_ELLIPSIS);
+        }
     }
 }
 
