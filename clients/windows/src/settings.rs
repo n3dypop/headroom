@@ -679,11 +679,18 @@ fn paint_sidebar(dlg: HWND, dc: HDC) {
             let _ = DrawIconEx(dc, s(20), s(20), icon, s(22), s(22), 0, None, DI_NORMAL);
             let _ = DestroyIcon(icon);
         }
+        // Draws one line and gives the right end a left-aligned text has
         let text = |s_: &str, rect: RECT, font: isize, hex: &str, align: DRAW_TEXT_FORMAT| {
             let old = SelectObject(dc, HGDIOBJ(font as *mut _));
             SetTextColor(dc, crate::details::colorref(hex));
             let mut t: Vec<u16> = s_.encode_utf16().collect();
-            let mut r = rect;
+            let (mut r, mut own) = (rect, rect);
+            DrawTextW(
+                dc,
+                &mut t,
+                &mut own,
+                DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT,
+            );
             DrawTextW(
                 dc,
                 &mut t,
@@ -691,6 +698,7 @@ fn paint_sidebar(dlg: HWND, dc: HDC) {
                 DT_SINGLELINE | DT_VCENTER | align | DT_NOPREFIX,
             );
             SelectObject(dc, old);
+            own.right
         };
         let name = RECT {
             left: s(50),
@@ -698,9 +706,16 @@ fn paint_sidebar(dlg: HWND, dc: HDC) {
             right: s(SIDE - 16),
             bottom: s(44),
         };
-        text("Headroom", name, head, c.ink, DT_LEFT);
+        let end = text("Headroom", name, head, c.ink, DT_LEFT);
         let version = concat!("v", env!("CARGO_PKG_VERSION"));
-        text(version, name, body, c.sub, DT_RIGHT);
+        // In what the name leaves (Windows' text size makes both larger)
+        let rest = RECT {
+            left: end + s(8),
+            ..name
+        };
+        if rest.left < rest.right {
+            text(version, rest, body, c.sub, DT_RIGHT | DT_END_ELLIPSIS);
+        }
     }
 }
 

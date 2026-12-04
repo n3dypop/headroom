@@ -117,7 +117,11 @@ private final class SideView: NSView {
         guard let current = Updates.current else { return }
         let version = NSAttributedString(string: "v\(current)", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: c.sub])
         let size = version.size()
-        version.draw(at: CGPoint(x: SIDE - 16 - ceil(size.width), y: 31 - ceil(size.height) / 2))
+        // In what the name leaves
+        let width = min(ceil(size.width), SIDE - 16 - (50 + ceil(name.size().width) + 8))
+        guard width > 0 else { return }
+        version.draw(with: CGRect(x: SIDE - 16 - width, y: 31 - ceil(size.height) / 2, width: width, height: ceil(size.height)),
+                     options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 }
 
