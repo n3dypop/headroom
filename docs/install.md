@@ -545,7 +545,7 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      one, else the weekly one), then the mean of those, leaving out providers whose values are old.
      Its tooltip gives each provider's figure. A click on it opens **Headroom's window** (below); its menu (the other button)
      lists each provider and has **Open Headroom**, **Refresh now**, **Settings…** and **Quit Headroom**.
-   - **Headroom's window** has a list of pages on its left: **Overview**, then the settings. The **Overview** shows each
+   - **Headroom's window** has a list of pages on its left, under Headroom's name and version: **Overview**, then the settings. The **Overview** shows each
      provider as the widget's details screen does: which PC fetched its values and how long ago, what went wrong and what to do,
      and every limit with its bar and its facts (the reset, the forecast, how sure it is and the worst case, the pace over the
      last 15 minutes, hour and day, and the recent use). Under them, as on the details screen, are **Weekly usage** (this week's

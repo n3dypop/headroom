@@ -84,7 +84,7 @@ private final class HeadroomWindow: NSWindow {
     }
 }
 
-/** The sidebar's background, with Headroom's ring and name at its top (the list of pages is under them) */
+/** The sidebar's background, with Headroom's ring, name and version at its top (the list of pages is under them) */
 private final class SideView: NSView {
     private static let title = NSFont.systemFont(ofSize: 15, weight: .semibold)
 
@@ -113,6 +113,11 @@ private final class SideView: NSView {
         let name = NSAttributedString(string: "Headroom", attributes: [.font: Self.title, .foregroundColor: c.ink])
         let h = ceil(name.size().height)
         name.draw(with: CGRect(x: 50, y: 31 - h / 2, width: SIDE - 60, height: h), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        // A bare build has no version
+        guard let current = Updates.current else { return }
+        let version = NSAttributedString(string: "v(current)", attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: c.sub])
+        let size = version.size()
+        version.draw(at: CGPoint(x: SIDE - 16 - ceil(size.width), y: 31 - ceil(size.height) / 2))
     }
 }
 
