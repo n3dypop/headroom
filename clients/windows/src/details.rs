@@ -4,11 +4,10 @@
 //! when it is first shown and goes with the window. Under the providers, the week's chart and the history, as the widget's details
 //! screen has them (week::chart_model, week::history_model), from what weekly.rs reads while the Overview is shown.
 
-use crate::gfx::{color, pt, rect, Gfx};
+use crate::gfx::{color, kept, pt, rect, Gfx, Kept};
 use crate::model::{self, DetailLimit, DetailProvider, Pieces, Tile, View};
 use crate::prefs::Theme;
 use crate::week::{self, Chart, Event, HistoryDay, Point};
-use std::cell::RefCell;
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN};
@@ -138,7 +137,7 @@ struct Overview {
 }
 
 thread_local! {
-    static OVERVIEW: RefCell<Option<Overview>> = const { RefCell::new(None) };
+    static OVERVIEW: Kept<Overview> = const { kept() };
 }
 
 fn formats(g: &Gfx) -> Result<Formats> {

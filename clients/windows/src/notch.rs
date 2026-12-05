@@ -2,12 +2,11 @@
 //! touches it, and a card beside the ring under the pointer. It is a layered window drawn with per-pixel alpha, so the pointer
 //! goes through it wherever nothing is drawn; around what is drawn it paints an all but invisible margin to keep the pointer.
 
-use crate::gfx::{pt, rect, Gfx, Place};
+use crate::gfx::{kept, pt, rect, Gfx, Kept, Place};
 use crate::glass::{self, Glass};
 use crate::model::{self, CardRow, Cell, Pieces, View};
 use crate::prefs::{OpenOn, Prefs, Theme};
 use crate::theme::{self, Palette};
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -83,7 +82,7 @@ const T_GLASS: usize = 6;
 pub static HWND_VALUE: AtomicIsize = AtomicIsize::new(0);
 
 thread_local! {
-    static NOTCH: RefCell<Option<Notch>> = const { RefCell::new(None) };
+    static NOTCH: Kept<Notch> = const { kept() };
     /** Work that came in while the notch was busy (a Win32 call made during an update sent a message back): done once it is free */
     static PENDING: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /** A message is on its way to do the rest of the pending work */

@@ -1,5 +1,7 @@
 //! Drawing: Direct2D into a DC render target (bound to the layered window's bitmap), DirectWrite for text, WIC for the icons.
 
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -77,6 +79,14 @@ impl Place {
         self.tabular = true;
         self
     }
+}
+
+/** A window's drawing state, kept for its thread and never dropped with it: Windows runs a thread's destructors inside
+ * ExitProcess, where letting go of Direct2D's objects crashes the app (its exit code is lost). Windows takes them back itself */
+pub type Kept<T> = ManuallyDrop<RefCell<Option<T>>>;
+
+pub const fn kept<T>() -> Kept<T> {
+    ManuallyDrop::new(RefCell::new(None))
 }
 
 pub struct Gfx {
@@ -356,5 +366,36 @@ impl Gfx {
             )?;
             self.rt.CreateBitmapFromWicBitmap(&conv, None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        static HELD: Kept<Gfx> = const { kept() };
+    }
+
+    /** Run again as a process of its own, which ends as the app does: with the drawing state still held */
+    #[test]
+    fn the_exit_code_arrives_with_the_drawing_state_still_held() {
+        const CHILD: &str = "HEADROOM_TEST_EXIT";
+        if std::env::var_os(CHILD).is_some() {
+            use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+            let gfx = Gfx::software(96.0).unwrap();
+            HELD.with(|h| *h.borrow_mut() = Some(gfx));
+            std::process::exit(crate::selfupdate::RESTART_CODE);
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "gfx::tests::the_exit_code_arrives_with_the_drawing_state_still_held",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(crate::selfupdate::RESTART_CODE));
     }
 }
