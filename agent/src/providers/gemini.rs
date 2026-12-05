@@ -793,22 +793,51 @@ pub fn known_locations(home: &Path) -> Vec<PathBuf> {
 
 /// The agy executable: `[gemini] gemini_bin`, then HEADROOM_GEMINI_BIN, then PATH, then the known folders. None if not found
 /// Only agy's own program is taken, never a script that starts it (a .cmd, a shell script): what a script starts can change while
-/// the script stays the same, so checking the script wouldn't check what runs
+/// the script stays the same, so checking the script wouldn't check what runs. For Homebrew's, the program it starts is taken instead
 pub fn gemini_bin(cfg: &GeminiConfig) -> Option<PathBuf> {
     if !cfg.gemini_bin.trim().is_empty() {
-        return resolve_bin(cfg.gemini_bin.trim()).filter(|p| is_program(p));
+        return resolve_bin(cfg.gemini_bin.trim()).and_then(own_program);
     }
     if let Some(bin) = std::env::var("HEADROOM_GEMINI_BIN")
         .ok()
         .filter(|s| !s.trim().is_empty())
     {
-        return resolve_bin(bin.trim()).filter(|p| is_program(p));
+        return resolve_bin(bin.trim()).and_then(own_program);
     }
-    resolve_bin("agy").filter(|p| is_program(p)).or_else(|| {
+    resolve_bin("agy").and_then(own_program).or_else(|| {
         known_locations(&user_home())
             .into_iter()
-            .find(|p| p.is_file() && is_program(p))
+            .filter(|p| p.is_file())
+            .find_map(own_program)
     })
+}
+
+/// The file itself when it is a program, or the one Homebrew's launcher starts
+fn own_program(found: PathBuf) -> Option<PathBuf> {
+    if is_program(&found) {
+        return Some(found);
+    }
+    homebrew_program(&found).filter(|p| is_program(p))
+}
+
+/// The program behind Homebrew's launcher (`<prefix>/bin/agy`, a script): the newest one in the `antigravity-cli` cask. Its folder is
+/// named after its version ("1.5.22,5241614164164608": the version, then the build), so an upgrade moves it
+fn homebrew_program(launcher: &Path) -> Option<PathBuf> {
+    if launcher.file_name()? != "agy" {
+        return None;
+    }
+    let prefix = launcher.parent()?.parent()?;
+    std::fs::read_dir(prefix.join("Caskroom").join("antigravity-cli"))
+        .ok()?
+        .flatten()
+        .filter_map(|d| {
+            let name = d.file_name().into_string().ok()?;
+            let version = parse_agy_version(name.split(',').next()?)?;
+            Some((version, d.path().join("antigravity")))
+        })
+        .filter(|(_, program)| program.is_file())
+        .max()
+        .map(|(_, program)| program)
 }
 
 /// Whether a file is a program itself, not a script: on Windows an .exe, elsewhere a Mach-O or ELF file (its first bytes)
@@ -3260,6 +3289,45 @@ mod tests {
         std::fs::write(&program, [0xcf, 0xfa, 0xed, 0xfe, 0, 0]).unwrap();
         assert!(is_program(&program));
         assert!(!is_program(&h.join("missing")));
+    }
+
+    #[test]
+    fn the_program_behind_homebrews_launcher_is_found_after_an_upgrade_too() {
+        let h = home("homebrew");
+        let launcher = h.join("bin").join("agy");
+        std::fs::create_dir_all(h.join("bin")).unwrap();
+        std::fs::write(
+            &launcher,
+            b"#!/bin/bash
+exec antigravity \"$@\"
+",
+        )
+        .unwrap();
+        assert_eq!(homebrew_program(&launcher), None, "no cask");
+        let cask = h.join("Caskroom").join("antigravity-cli");
+        let install = |version: &str| {
+            let dir = cask.join(version);
+            std::fs::create_dir_all(&dir).unwrap();
+            let program = dir.join("antigravity");
+            std::fs::write(&program, [0xcf, 0xfa, 0xed, 0xfe, 0, 0]).unwrap();
+            program
+        };
+        install(".metadata");
+        let first = install("1.5.9,9");
+        assert_eq!(homebrew_program(&launcher), Some(first));
+        // Compared as numbers; a folder without the program isn't taken
+        let newer = install("1.5.22,5241614164164608");
+        std::fs::create_dir_all(cask.join("1.6.0,1")).unwrap();
+        assert_eq!(homebrew_program(&launcher), Some(newer.clone()));
+        assert_eq!(homebrew_program(&h.join("bin").join("other")), None);
+        // On Windows a program is an .exe, and there is no Homebrew
+        if cfg!(unix) {
+            let cfg = GeminiConfig {
+                gemini_bin: launcher.to_string_lossy().into_owned(),
+                ..GeminiConfig::default()
+            };
+            assert_eq!(gemini_bin(&cfg), Some(newer));
+        }
     }
 
     #[test]
