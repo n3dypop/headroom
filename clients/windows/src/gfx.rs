@@ -1,5 +1,7 @@
 //! Drawing: Direct2D into a DC render target (bound to the layered window's bitmap), DirectWrite for text, WIC for the icons.
 
+use std::cell::RefCell;
+use std::mem::ManuallyDrop;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::*;
@@ -77,6 +79,14 @@ impl Place {
         self.tabular = true;
         self
     }
+}
+
+/** A window's drawing state, kept for its thread and never dropped with it: Windows runs a thread's destructors inside
+ * ExitProcess, where letting go of Direct2D's objects crashes the app (its exit code is lost). Windows takes them back itself */
+pub type Kept<T> = ManuallyDrop<RefCell<Option<T>>>;
+
+pub const fn kept<T>() -> Kept<T> {
+    ManuallyDrop::new(RefCell::new(None))
 }
 
 pub struct Gfx {
@@ -356,5 +366,39 @@ impl Gfx {
             )?;
             self.rt.CreateBitmapFromWicBitmap(&conv, None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        static HELD: Kept<Gfx> = const { kept() };
+    }
+
+    const CHILD: &str = "gfx::tests::ends_with_the_drawing_state_still_held";
+
+    #[test]
+    fn the_exit_code_arrives_with_the_drawing_state_still_held() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", CHILD])
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(crate::selfupdate::RESTART_CODE));
+    }
+
+    /** The test above's process, which ends as the app does. Does nothing unless asked for by its whole name (it ends the run) */
+    #[test]
+    #[ignore]
+    fn ends_with_the_drawing_state_still_held() {
+        if !std::env::args().any(|a| a == CHILD) {
+            return;
+        }
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+        let gfx = Gfx::software(96.0).unwrap();
+        HELD.with(|h| *h.borrow_mut() = Some(gfx));
+        std::process::exit(crate::selfupdate::RESTART_CODE);
     }
 }
