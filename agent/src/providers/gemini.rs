@@ -793,22 +793,55 @@ pub fn known_locations(home: &Path) -> Vec<PathBuf> {
 
 /// The agy executable: `[gemini] gemini_bin`, then HEADROOM_GEMINI_BIN, then PATH, then the known folders. None if not found
 /// Only agy's own program is taken, never a script that starts it (a .cmd, a shell script): what a script starts can change while
-/// the script stays the same, so checking the script wouldn't check what runs
+/// the script stays the same, so checking the script wouldn't check what runs. For Homebrew's, the program it starts is taken instead
 pub fn gemini_bin(cfg: &GeminiConfig) -> Option<PathBuf> {
     if !cfg.gemini_bin.trim().is_empty() {
-        return resolve_bin(cfg.gemini_bin.trim()).filter(|p| is_program(p));
+        return resolve_bin(cfg.gemini_bin.trim()).and_then(own_program);
     }
     if let Some(bin) = std::env::var("HEADROOM_GEMINI_BIN")
         .ok()
         .filter(|s| !s.trim().is_empty())
     {
-        return resolve_bin(bin.trim()).filter(|p| is_program(p));
+        return resolve_bin(bin.trim()).and_then(own_program);
     }
-    resolve_bin("agy").filter(|p| is_program(p)).or_else(|| {
+    resolve_bin("agy").and_then(own_program).or_else(|| {
         known_locations(&user_home())
             .into_iter()
-            .find(|p| p.is_file() && is_program(p))
+            .filter(|p| p.is_file())
+            .find_map(own_program)
     })
+}
+
+/// The file itself when it is a program, or the one Homebrew's launcher starts
+fn own_program(found: PathBuf) -> Option<PathBuf> {
+    if is_program(&found) {
+        return Some(found);
+    }
+    ["/opt/homebrew", "/usr/local"]
+        .iter()
+        .find_map(|prefix| homebrew_program(&found, Path::new(prefix)))
+        .filter(|p| is_program(p))
+}
+
+/// The program Homebrew's launcher (`<prefix>/bin/agy`, a script) starts: the path quoted in it, taken only when it really is inside the
+/// `antigravity-cli` cask. Read each time, as an upgrade moves the program
+fn homebrew_program(launcher: &Path, prefix: &Path) -> Option<PathBuf> {
+    if launcher != prefix.join("bin").join("agy") {
+        return None;
+    }
+    let cask = prefix.join("Caskroom").join("antigravity-cli");
+    let real_cask = cask.canonicalize().ok()?;
+    let file = open_no_wait(launcher).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut script = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(file, 4096), &mut script).ok()?;
+    script
+        .split('"')
+        .find(|s| Path::new(s).starts_with(&cask))
+        .and_then(|s| Path::new(s).canonicalize().ok())
+        .filter(|p| p.starts_with(&real_cask))
 }
 
 /// Whether a file is a program itself, not a script: on Windows an .exe, elsewhere a Mach-O or ELF file (its first bytes)
@@ -3260,6 +3293,46 @@ mod tests {
         std::fs::write(&program, [0xcf, 0xfa, 0xed, 0xfe, 0, 0]).unwrap();
         assert!(is_program(&program));
         assert!(!is_program(&h.join("missing")));
+    }
+
+    #[test]
+    fn only_the_program_homebrews_launcher_starts_is_taken_and_only_inside_its_cask() {
+        let h = home("homebrew");
+        let launcher = h.join("bin").join("agy");
+        let cask = h.join("Caskroom").join("antigravity-cli");
+        std::fs::create_dir_all(h.join("bin")).unwrap();
+        let install = |dir: PathBuf| {
+            std::fs::create_dir_all(&dir).unwrap();
+            let program = dir.join("antigravity");
+            std::fs::write(&program, [0xcf, 0xfa, 0xed, 0xfe, 0, 0]).unwrap();
+            program
+        };
+        // As Homebrew writes it
+        let starts = |program: &Path| {
+            let script = format!(
+                "#!/bin/bash\nAGY_CLI_DISABLE_AUTO_UPDATE=\"true\" exec \"{}\"  \"$@\"\n",
+                program.display()
+            );
+            std::fs::write(&launcher, script).unwrap();
+            homebrew_program(&launcher, &h)
+        };
+        let active = install(cask.join("1.5.22,5241614164164608"));
+        let newer = install(cask.join("1.6.0,1"));
+        let outside = install(h.join("elsewhere"));
+        assert_eq!(starts(&active), active.canonicalize().ok());
+        assert_eq!(
+            starts(&newer),
+            newer.canonicalize().ok(),
+            "after an upgrade"
+        );
+        assert_eq!(starts(&outside), None);
+        let out = cask.join("..").join("..").join("elsewhere");
+        assert_eq!(starts(&out.join("antigravity")), None);
+        assert_eq!(starts(&cask.join("gone").join("antigravity")), None);
+        // A script of that name in any other folder stays refused
+        starts(&active);
+        assert_eq!(homebrew_program(&launcher, &h.join("other")), None);
+        assert_eq!(own_program(launcher.clone()), None);
     }
 
     #[test]
