@@ -43,7 +43,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer2-nightly-tests.yml@03c760d8c3aaa2a0d2b1be18568d46ed1def5540 # v0.2.8
+    uses: n3dypop/repo-autopilot/.github/workflows/layer2-nightly-tests.yml@6e0aba5d8750b4103ebb50a68290e7a925c02254 # v0.3.0
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -65,7 +65,7 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-    uses: n3dypop/repo-autopilot/.github/workflows/layer3-weekly-audit.yml@03c760d8c3aaa2a0d2b1be18568d46ed1def5540 # v0.2.8
+    uses: n3dypop/repo-autopilot/.github/workflows/layer3-weekly-audit.yml@6e0aba5d8750b4103ebb50a68290e7a925c02254 # v0.3.0
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -87,7 +87,7 @@ jobs:
       discussions: write
       issues: read
       pull-requests: read
-    uses: n3dypop/repo-autopilot/.github/workflows/layer5-product-evolve.yml@03c760d8c3aaa2a0d2b1be18568d46ed1def5540 # v0.2.8
+    uses: n3dypop/repo-autopilot/.github/workflows/layer5-product-evolve.yml@6e0aba5d8750b4103ebb50a68290e7a925c02254 # v0.3.0
     with:
       repo_tier: 'A'
       runtime: 'node'
@@ -111,7 +111,7 @@ jobs:
       discussions: write
       issues: read
       pull-requests: read
-    uses: n3dypop/repo-autopilot/.github/workflows/layer5-product-evolve.yml@03c760d8c3aaa2a0d2b1be18568d46ed1def5540 # v0.2.8
+    uses: n3dypop/repo-autopilot/.github/workflows/layer5-product-evolve.yml@6e0aba5d8750b4103ebb50a68290e7a925c02254 # v0.3.0
     with:
       repo_tier: 'A'
       runtime: 'node'
