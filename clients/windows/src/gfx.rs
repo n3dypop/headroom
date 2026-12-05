@@ -377,25 +377,28 @@ mod tests {
         static HELD: Kept<Gfx> = const { kept() };
     }
 
-    /** Run again as a process of its own, which ends as the app does: with the drawing state still held */
+    const CHILD: &str = "gfx::tests::ends_with_the_drawing_state_still_held";
+
     #[test]
     fn the_exit_code_arrives_with_the_drawing_state_still_held() {
-        const CHILD: &str = "HEADROOM_TEST_EXIT";
-        if std::env::var_os(CHILD).is_some() {
-            use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
-            let gfx = Gfx::software(96.0).unwrap();
-            HELD.with(|h| *h.borrow_mut() = Some(gfx));
-            std::process::exit(crate::selfupdate::RESTART_CODE);
-        }
         let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "gfx::tests::the_exit_code_arrives_with_the_drawing_state_still_held",
-            ])
-            .env(CHILD, "1")
+            .args(["--ignored", "--exact", CHILD])
             .status()
             .unwrap();
         assert_eq!(status.code(), Some(crate::selfupdate::RESTART_CODE));
+    }
+
+    /** The test above's process, which ends as the app does. Does nothing unless asked for by its whole name (it ends the run) */
+    #[test]
+    #[ignore]
+    fn ends_with_the_drawing_state_still_held() {
+        if !std::env::args().any(|a| a == CHILD) {
+            return;
+        }
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+        let gfx = Gfx::software(96.0).unwrap();
+        HELD.with(|h| *h.borrow_mut() = Some(gfx));
+        std::process::exit(crate::selfupdate::RESTART_CODE);
     }
 }
