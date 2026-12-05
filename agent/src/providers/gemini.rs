@@ -3296,13 +3296,7 @@ mod tests {
         let h = home("homebrew");
         let launcher = h.join("bin").join("agy");
         std::fs::create_dir_all(h.join("bin")).unwrap();
-        std::fs::write(
-            &launcher,
-            b"#!/bin/bash
-exec antigravity \"$@\"
-",
-        )
-        .unwrap();
+        std::fs::write(&launcher, b"#!/bin/bash\n").unwrap();
         assert_eq!(homebrew_program(&launcher), None, "no cask");
         let cask = h.join("Caskroom").join("antigravity-cli");
         let install = |version: &str| {
