@@ -57,6 +57,12 @@ pub enum Event {
     CollectRequested,
 }
 
+/// Whether output that doesn't parse as JSON as a whole holds some all the same (an object or a list cut short, or one after or
+/// before other text): what it holds isn't read, so it can't be told not to show use
+pub fn cut_json(text: &str) -> bool {
+    text.contains(['{', '['])
+}
+
 /// Whether a CLI's error text says the service denies this account (an HTTP 403 of the service, an account on hold or suspended, an
 /// organization that doesn't allow it), as the services document or report it. Text only, never kept: a match stops the provider on
 /// every PC until the user resumes it (a wrong match stops fetching, never the other way). Shapes (from public sources, not seen here):
