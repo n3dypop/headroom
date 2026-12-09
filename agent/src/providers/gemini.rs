@@ -904,13 +904,75 @@ pub fn classify_usage_output(
         // Cut off by the computer's sleep: tried again like any failure, without a safety stop (the user's choice: a laptop sleeping
         // in the middle of a fetch needs no resume by hand)
         Err(RunError::Suspended) => Err(UsageError::Retry(Diag::Suspended)),
+        // Ended on its own after the computer slept while it ran (on macOS its deadline doesn't count the sleep): a result read whole
+        // that can't confirm zero use, and shows no use and no denial, is taken as cut off by the sleep, as one past its deadline is
+        Ok(out) if out.slept => {
+            // Only output read whole with no sign of use or of a denial, on either output, is tried again
+            let sleep_cut = out.complete
+                && !shows_use(&out.stdout)
+                && !super::says_access_denied(&out.stdout)
+                && !super::says_access_denied(&out.stderr)
+                && !result_denied(&out.stderr);
+            match classify_finished(out, offline_known) {
+                Err(UsageError::Stop(Diag::Unverifiable)) if sleep_cut => {
+                    Err(UsageError::Retry(Diag::Suspended))
+                }
+                r => r,
+            }
+        }
+        Ok(out) => classify_finished(out, offline_known),
+    }
+}
+
+/// Whether a result shows use: a conversation, a turn, or a token counter other than 0 (anything in `num_turns` or `usage` that
+/// isn't an integer 0 counts), and so does JSON that isn't an object or ends before it is whole. Other output shows none
+fn shows_use(stdout: &str) -> bool {
+    let text = stdout.trim();
+    let v = match serde_json::from_str::<Value>(text) {
+        Ok(v) if v.is_object() => v,
+        // JSON of another shape (a list, a value): not the result it should be, so what it holds isn't read
+        Ok(_) => return true,
+        // JSON that ends before it is whole: what the rest held can't be seen
+        Err(_) => return super::cut_json(text),
+    };
+    let conversation = v
+        .get("conversation_id")
+        .is_some_and(|c| !(c.is_null() || c.as_str() == Some("")));
+    let turns = v.get("num_turns").is_some_and(|n| n.as_u64() != Some(0));
+    let tokens = v.get("usage").is_some_and(|u| !counters_zero(u));
+    conversation || turns || tokens
+}
+
+/// Whether a result read as JSON tells a denial in its error, as a whole result's is read (its code and status included)
+fn result_denied(stdout: &str) -> bool {
+    serde_json::from_str::<Value>(stdout.trim()).is_ok_and(|v| {
+        v.is_object() && super::says_access_denied(&format!("{} {v}", error_text(v.get("error"))))
+    })
+}
+
+/// classify_usage_output of a run that ended on its own
+fn classify_finished(out: RunOutput, offline_known: bool) -> Result<Value, UsageError> {
+    match out {
         // Output not read whole (cut at its size limit, not UTF-8, still held open when the run ended): what it said can't be seen
-        Ok(out) if !out.complete => Err(UsageError::Stop(Diag::Unverifiable)),
-        Ok(out) => {
+        // A denial read in it all the same: both stops (the stop is shared with every PC)
+        out if !out.complete => Err(UsageError::Stop(
+            if super::says_access_denied(&out.stdout)
+                || super::says_access_denied(&out.stderr)
+                || result_denied(&out.stdout)
+                || result_denied(&out.stderr)
+            {
+                Diag::AccessDeniedUnverified
+            } else {
+                Diag::Unverifiable
+            },
+        )),
+        out => {
             let stdout = out.stdout.trim();
             // A denial of the account shown by output that can't confirm nothing was used: both stops
             let denied = |text: &str| {
-                super::says_access_denied(text) || super::says_access_denied(&out.stderr)
+                super::says_access_denied(text)
+                    || super::says_access_denied(&out.stderr)
+                    || result_denied(&out.stderr)
             };
             match serde_json::from_str::<Value>(stdout) {
                 Ok(v) if v.is_object() => match check_usage_result(&v, out.code) {
@@ -921,7 +983,9 @@ pub fn classify_usage_output(
                     }
                     // Zero use confirmed, the denial told on the error output
                     Err(UsageError::Retry(d))
-                        if d != Diag::AccessDenied && super::says_access_denied(&out.stderr) =>
+                        if d != Diag::AccessDenied
+                            && (super::says_access_denied(&out.stderr)
+                                || result_denied(&out.stderr)) =>
                     {
                         Err(UsageError::Retry(Diag::AccessDenied))
                     }
@@ -2692,7 +2756,130 @@ mod tests {
             stderr: stderr.into(),
             code,
             complete: true,
+            slept: false,
         })
+    }
+
+    #[test]
+    fn an_unverifiable_result_after_a_sleep_is_tried_again_unless_it_shows_use() {
+        let run = |stdout: &str, code: Option<i32>, complete: bool, slept: bool| {
+            classify_usage_output(
+                Ok(RunOutput {
+                    stdout: stdout.into(),
+                    stderr: String::new(),
+                    code,
+                    complete,
+                    slept,
+                }),
+                false,
+            )
+        };
+        let suspended =
+            |r: Result<Value, UsageError>| matches!(r, Err(UsageError::Retry(Diag::Suspended)));
+        let unverifiable =
+            |r: Result<Value, UsageError>| matches!(r, Err(UsageError::Stop(Diag::Unverifiable)));
+        // output that can't be read as a result, or not read whole: tried again after a sleep, a safety stop without one
+        assert!(suspended(run(
+            "Error: connection reset",
+            Some(0),
+            true,
+            true
+        )));
+        assert!(unverifiable(run(
+            "Error: connection reset",
+            Some(0),
+            true,
+            false
+        )));
+        // JSON after a line of other text: a safety stop
+        assert!(unverifiable(run(
+            "Warning: something
+{\"num_turns\":1}",
+            Some(0),
+            true,
+            true
+        )));
+        // a denial told as JSON on the error output only, after a sleep: both stops
+        assert!(matches!(
+            classify_usage_output(
+                Ok(RunOutput {
+                    stdout: String::new(),
+                    stderr: "{\"error\":{\"code\":403,\"status\":\"PERMISSION_DENIED\"}}".into(),
+                    code: Some(1),
+                    complete: true,
+                    slept: true,
+                }),
+                false,
+            ),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        ));
+        // JSON of another shape after a sleep: a safety stop
+        assert!(unverifiable(run(
+            "[{\"num_turns\":1}]",
+            Some(0),
+            true,
+            true
+        )));
+        // a denial in the result read whole while the error output wasn't: both stops
+        assert!(matches!(
+            classify_usage_output(
+                Ok(RunOutput {
+                    stdout: "{\"error\":{\"code\":403,\"status\":\"PERMISSION_DENIED\"}}".into(),
+                    stderr: String::new(),
+                    code: Some(1),
+                    complete: false,
+                    slept: true,
+                }),
+                false,
+            ),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        ));
+        // read whole, but JSON the CLI itself ended early: a safety stop still
+        assert!(unverifiable(run(
+            "{\"conversation_id\":\"c1\",",
+            Some(0),
+            true,
+            true
+        )));
+        // a denial read in output not read whole: both stops
+        assert!(matches!(
+            classify_usage_output(
+                Ok(RunOutput {
+                    stdout: String::new(),
+                    stderr: "403 PERMISSION_DENIED".into(),
+                    code: Some(1),
+                    complete: false,
+                    slept: false,
+                }),
+                false,
+            ),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        ));
+        // not read whole: what it held can't be seen, so a safety stop still
+        assert!(unverifiable(run(
+            "{\"conversation_id\":\"c1\",",
+            Some(0),
+            false,
+            true
+        )));
+        assert!(suspended(run("", Some(3), true, true)));
+        // a denial told on the output after a sleep: both stops
+        assert!(matches!(
+            run("403 PERMISSION_DENIED", Some(1), true, true),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        ));
+        // a result that shows use stays a safety stop
+        for used in [
+            r#"{"conversation_id":"c1","status":"SUCCESS","num_turns":0,"usage":{"total_tokens":0}}"#,
+            r#"{"conversation_id":"","status":"SUCCESS","num_turns":1,"usage":{"total_tokens":0}}"#,
+            r#"{"conversation_id":"","status":"SUCCESS","num_turns":0,"usage":{"total_tokens":5}}"#,
+            r#"{"conversation_id":"","status":"SUCCESS","num_turns":null,"usage":{"total_tokens":0}}"#,
+        ] {
+            assert!(unverifiable(run(used, Some(0), true, true)), "{used}");
+        }
+        // a whole result that confirms zero use is used, sleep or not
+        let real = fixture("usage-pro.json").to_string();
+        assert!(run(&real, Some(0), true, true).is_ok());
     }
 
     #[test]

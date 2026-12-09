@@ -1738,6 +1738,9 @@ pub struct RunOutput {
     /// Both outputs were read whole, as UTF-8 (none cut at its size limit, none left unread when the child ended). Text that isn't
     /// UTF-8 is kept with replacement characters
     pub complete: bool,
+    /// The computer slept while it ran, and it ended on its own (before its deadline, which on macOS doesn't count the sleep). Only a
+    /// result read whole that neither shows use nor tells a denial is then taken as cut off by the sleep
+    pub slept: bool,
 }
 
 /// `run_with_timeout`, keeping the error output (up to 64 KiB; the rest is read and dropped so the child never waits on it) and the
@@ -1816,6 +1819,9 @@ fn run_child_with(
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
+                // Read as soon as the child is seen to have ended, so a sleep while its output is still being read (a grandchild
+                // holding a pipe) doesn't count as one while it ran
+                let slept = slept_during(before, clocks(crate::time::ReadFirst::RunningOn));
                 // The child has exited. Wait briefly for the output read to finish (so we can return even if a grandchild holds the pipe)
                 let unread = || PipeText {
                     text: String::new(),
@@ -1835,6 +1841,7 @@ fn run_child_with(
                         stderr: stderr.text,
                         code: status.code(),
                         complete,
+                        slept,
                     },
                     stdout.utf8,
                 ));
@@ -1894,7 +1901,14 @@ pub fn classify_usage_run(r: Result<RunOutput, RunError>) -> Result<String, Usag
         Err(e) => return classify_usage_output(Err(e)),
     };
     let complete = out.complete;
-    let denied_on_stderr = super::says_access_denied(&out.stderr);
+    // After a sleep, only output read whole with no sign of use or of a denial, on either output, is tried again
+    let sleep_cut = out.slept
+        && complete
+        && !shows_use(&out.stdout)
+        && !shows_denial(&out.stdout)
+        && !shows_denial(&out.stderr);
+    // In its text, or as a denial code in a JSON error there
+    let denied_on_stderr = shows_denial(&out.stderr);
     // Told on the error output, and not against what the reply says (a failure status of another kind there is that failure)
     let rate_limited_on_stderr = super::says_rate_limited(&out.stderr)
         && super::says_rate_limited(&format!("{} {}", out.stdout, out.stderr));
@@ -1903,6 +1917,9 @@ pub fn classify_usage_run(r: Result<RunOutput, RunError>) -> Result<String, Usag
             stdout: out.stdout,
             success: out.code == Some(0),
         }))
+    } else if shows_denial(&out.stdout) {
+        // A denial read in output not read whole: both stops (the stop is shared with every PC)
+        Err(UsageError::Stop(Diag::AccessDeniedUnverified))
     } else {
         Err(UsageError::Stop(Diag::Unverifiable))
     };
@@ -1914,6 +1931,12 @@ pub fn classify_usage_run(r: Result<RunOutput, RunError>) -> Result<String, Usag
         Err(UsageError::Stop(d)) if denied_on_stderr && d != Diag::AccessDeniedUnverified => {
             Err(UsageError::Stop(Diag::AccessDeniedUnverified))
         }
+        // Ended on its own after the computer slept while it ran: a result read whole that can't confirm zero use (not the local
+        // command's reply, or not one that says zero), and shows no use and no denial, is taken as cut off by the sleep, as one past
+        // its deadline is (the user's choice: no resume by hand)
+        Err(UsageError::Stop(Diag::Unverifiable | Diag::NotLocal)) if sleep_cut => {
+            Err(UsageError::Retry(Diag::Suspended))
+        }
         // A rate limit told only on the error output, with zero use confirmed: every PC waits
         Err(UsageError::Retry(d))
             if rate_limited_on_stderr && !matches!(d, Diag::AccessDenied | Diag::RateLimited) =>
@@ -1922,6 +1945,60 @@ pub fn classify_usage_run(r: Result<RunOutput, RunError>) -> Result<String, Usag
         }
         r => r,
     }
+}
+
+/// Whether a reply shows use, read on its own (not stopped at the first field that can't confirm zero use): a turn, a cost or a token
+/// counter other than 0, a model call, or a command other than `/usage`. A value in those fields that isn't a number 0 (null
+/// included) counts too, and so does JSON that isn't an object or ends before it is whole. Other output shows none
+fn shows_use(stdout: &str) -> bool {
+    let text = stdout.trim();
+    let v = match serde_json::from_str::<Value>(text) {
+        Ok(v) if v.is_object() => v,
+        // JSON of another shape (a list, a value): not the reply it should be, so what it holds isn't read
+        Ok(_) => return true,
+        Err(_) => return super::cut_json(text),
+    };
+    let not_zero = |n: &Value| n.as_f64() != Some(0.0);
+    let usage = &v["usage"];
+    let counters = [
+        "input_tokens",
+        "output_tokens",
+        "cache_creation_input_tokens",
+        "cache_read_input_tokens",
+    ]
+    .iter()
+    .any(|k| usage.get(*k).is_some_and(not_zero));
+    let details = ["output_tokens_details", "server_tool_use", "cache_creation"]
+        .iter()
+        .any(|k| match usage.get(*k) {
+            None => false,
+            Some(Value::Object(m)) => m.values().any(not_zero),
+            Some(_) => true,
+        });
+    let calls = usage
+        .get("iterations")
+        .is_some_and(|i| i.as_array().is_none_or(|a| !a.is_empty()));
+    v.get("local_command")
+        .is_some_and(|c| c.as_str() != Some("usage"))
+        || v.get("num_turns").is_some_and(not_zero)
+        || v.get("total_cost_usd").is_some_and(not_zero)
+        || counters
+        || details
+        || calls
+}
+
+/// Whether a reply tells an access denial: in its text, or as a denial code in `error` or `subtype` (as a reply that confirmed zero
+/// use is read)
+fn shows_denial(stdout: &str) -> bool {
+    if super::says_access_denied(stdout) {
+        return true;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(stdout.trim()) else {
+        return false;
+    };
+    ["error", "subtype"]
+        .iter()
+        .any(|k| super::is_denial_code(v[*k].as_str().unwrap_or_default()))
 }
 
 pub fn classify_usage_output(r: Result<CmdOutput, RunError>) -> Result<String, UsageError> {
@@ -1937,7 +2014,8 @@ pub fn classify_usage_output(r: Result<CmdOutput, RunError>) -> Result<String, U
             Ok(v) => match check_usage_result(&v) {
                 Err(UsageError::Stop(_))
                     if super::says_access_denied(&v.to_string())
-                        || super::is_denial_code(v["error"].as_str().unwrap_or_default()) =>
+                        || super::is_denial_code(v["error"].as_str().unwrap_or_default())
+                        || super::is_denial_code(v["subtype"].as_str().unwrap_or_default()) =>
                 {
                     Err(UsageError::Stop(Diag::AccessDeniedUnverified))
                 }
@@ -4259,6 +4337,144 @@ Current session limit for org: 100% used
     }
 
     #[test]
+    fn a_child_that_ends_on_its_own_tells_whether_the_computer_slept_meanwhile() {
+        let quick = || {
+            let mut c = if cfg!(windows) {
+                let mut c = Command::new("cmd");
+                c.args(["/C", "exit 0"]);
+                c
+            } else {
+                Command::new("true")
+            };
+            c.env("HEADROOM_TEST", "1");
+            c
+        };
+        static SLEPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fn slept_10_minutes(_: crate::time::ReadFirst) -> Option<(Duration, Duration)> {
+            let n = SLEPT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some((Duration::from_secs(600 * n), Duration::ZERO))
+        }
+        fn awake(_: crate::time::ReadFirst) -> Option<(Duration, Duration)> {
+            Some((Duration::from_secs(1), Duration::from_secs(1)))
+        }
+        fn unreadable(_: crate::time::ReadFirst) -> Option<(Duration, Duration)> {
+            None
+        }
+        let run = |clocks| {
+            run_child_with(quick(), Duration::from_secs(30), true, clocks).map(|(out, _)| out.slept)
+        };
+        assert_eq!(run(slept_10_minutes), Ok(true));
+        assert_eq!(run(awake), Ok(false));
+        assert_eq!(run(unreadable), Ok(false), "unknown: not slept");
+    }
+
+    #[test]
+    fn an_unverifiable_result_after_a_sleep_is_tried_again_unless_it_shows_use() {
+        let run = |stdout: &str, stderr: &str, slept| {
+            classify_usage_run(Ok(RunOutput {
+                stdout: stdout.into(),
+                stderr: stderr.into(),
+                code: Some(1),
+                complete: true,
+                slept,
+            }))
+        };
+        // output that can't be read as a result: tried again after a sleep, a safety stop without one
+        assert_eq!(
+            run("Error: connection reset", "", true),
+            Err(UsageError::Retry(Diag::Suspended))
+        );
+        assert_eq!(
+            run("Error: connection reset", "", false),
+            Err(UsageError::Stop(Diag::Unverifiable))
+        );
+        // a result that shows use stays a safety stop, sleep or not, also when a field before it can't confirm zero use
+        let used = r#"{"local_command":"usage","num_turns":1}"#;
+        assert_eq!(run(used, "", true), Err(UsageError::Stop(Diag::NotLocal)));
+        for used in [
+            r#"{"local_command":"usage","total_cost_usd":0.01}"#,
+            r#"{"local_command":"usage","num_turns":"1"}"#,
+            r#"{"local_command":"usage","usage":{"input_tokens":3}}"#,
+            r#"{"local_command":"usage","usage":{"iterations":[{}]}}"#,
+            r#"{"local_command":"chat"}"#,
+            r#"{"local_command":"usage","usage":{"input_tokens":null}}"#,
+            r#"{"local_command":"usage","usage":{"server_tool_use":{"web_search_requests":1}}}"#,
+            // a reply cut short by the CLI itself (read whole, but not whole JSON)
+            r#"{"local_command":"usage","num_turns":1,"#,
+            // JSON after a line of other text
+            "Warning: something
+{\"num_turns\":1}",
+        ] {
+            assert!(
+                matches!(run(used, "", true), Err(UsageError::Stop(_))),
+                "{used}"
+            );
+        }
+        // output not read whole after a sleep stays a safety stop (what it held can't be seen)
+        assert_eq!(
+            classify_usage_run(Ok(RunOutput {
+                stdout: r#"{"local_command":"usage","num_turns":1"#.into(),
+                stderr: String::new(),
+                code: Some(0),
+                complete: false,
+                slept: true,
+            })),
+            Err(UsageError::Stop(Diag::Unverifiable))
+        );
+        let coded =
+            r#"{"local_command":"usage","is_error":true,"subtype":"oauth_org_not_allowed"}"#;
+        assert!(shows_denial(coded));
+        assert_eq!(
+            run(coded, "", true),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        );
+        // JSON of another shape after a sleep: a safety stop
+        assert_eq!(
+            run(r#"[{"num_turns":1}]"#, "", true),
+            Err(UsageError::Stop(Diag::NotLocal))
+        );
+        // a denial read in output not read whole: both stops
+        assert_eq!(
+            classify_usage_run(Ok(RunOutput {
+                stdout: "Your account is on hold and can't use Claude Code.".into(),
+                stderr: String::new(),
+                code: Some(1),
+                complete: false,
+                slept: false,
+            })),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        );
+        // a denial told as JSON on the error output only, after a sleep: both stops
+        assert_eq!(
+            run("", r#"{"error":"account_on_hold"}"#, true),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        );
+        // a reply that shows nothing (a plain error, a JSON object with no counters) is tried again after a sleep
+        assert_eq!(
+            run(r#"{"type":"error","message":"socket closed"}"#, "", true),
+            Err(UsageError::Retry(Diag::Suspended))
+        );
+        // a denial on the output alone, after a sleep: both stops
+        assert_eq!(
+            run(
+                "Your account is on hold and can't use Claude Code.",
+                "",
+                true
+            ),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        );
+        // a denial stays both stops
+        assert_eq!(
+            run(
+                "",
+                "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted",
+                true
+            ),
+            Err(UsageError::Stop(Diag::AccessDeniedUnverified))
+        );
+    }
+
+    #[test]
     fn blocked_states_have_no_usage_schedule_and_auth_retries_back_off() {
         let (mut p, fake, h) = provider("auth-backoff", vec![]);
         fake.set_auth(Err(Diag::AuthFailed));
@@ -4519,6 +4735,7 @@ Current session limit for org: 100% used
                 stderr: String::new(),
                 code: Some(0),
                 complete,
+                slept: false,
             })
         };
         assert!(classify_usage_run(run(true)).is_ok());
@@ -4871,6 +5088,7 @@ Current session limit for org: 100% used
             stderr: "API Error: 429 Too Many Requests".into(),
             code: Some(1),
             complete: true,
+            slept: false,
         });
         assert_eq!(
             classify_usage_run(run),
@@ -4884,6 +5102,7 @@ Current session limit for org: 100% used
             stderr: "rate limited upstream".into(),
             code: Some(1),
             complete: true,
+            slept: false,
         });
         assert_eq!(
             classify_usage_run(run),
@@ -4895,6 +5114,7 @@ Current session limit for org: 100% used
             stderr: String::new(),
             code: Some(1),
             complete: true,
+            slept: false,
         });
         assert_eq!(
             classify_usage_run(plain),
@@ -5142,6 +5362,7 @@ Current session limit for org: 100% used
                 stderr: "Your account is on hold and can't use Claude Code. View details or appeal: https://claude.ai/restricted".into(),
                 code: Some(1),
                 complete,
+                slept: false,
             })
         };
         for (stdout, complete) in [("", true), ("", false)] {
