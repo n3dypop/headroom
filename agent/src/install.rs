@@ -360,16 +360,53 @@ fn copy_binaries(home: &Path) -> Result<(), String> {
             continue;
         }
         let tmp = dest.join(format!("{}.new", exe(name)));
-        std::fs::copy(&src, &tmp)
-            .and_then(|_| std::fs::rename(&tmp, &to))
-            .map_err(|_| {
-                format!(
-                    "Cannot copy to {} (check that the agent is not running)",
+        let failed = || {
+            format!(
+                "Cannot copy to {} (check that the agent is not running)",
+                to.display()
+            )
+        };
+        std::fs::copy(&src, &tmp).map_err(|_| failed())?;
+        match put_in_place(&tmp, &to) {
+            Ok(()) => {}
+            Err(None) => return Err(failed()),
+            // Neither the new one nor the one before in place: where the one before is, so it can be put back by hand
+            Err(Some(aside)) => {
+                return Err(format!(
+                    "{}. The one before is left as {}: rename it back to {}, or run install from a package",
+                    failed(),
+                    aside.display(),
                     to.display()
-                )
-            })?;
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+/// Puts `tmp` in place of `to`. Windows can't replace a program that still runs, as the agent may for a moment after a stop it
+/// asked for (it is waited for until it lets go of its lock, not until its process has ended), but can rename it: when replacing it
+/// at once is refused, the one there is put aside (`<name>.<ms>.old`, deleted by a later install or update once nothing holds it) and put back if the new one can't
+/// take its place. Err(Some(aside)): neither is in place, and the one before is left there
+fn put_in_place(tmp: &Path, to: &Path) -> Result<(), Option<PathBuf>> {
+    // Replaced at once when nothing runs it (no moment without it in place)
+    if std::fs::rename(tmp, to).is_ok() {
+        return Ok(());
+    }
+    if !cfg!(windows) || !to.exists() || !tmp.exists() {
+        return Err(None);
+    }
+    let mut name = to.as_os_str().to_owned();
+    name.push(format!(".{}.old", crate::time::now_ms()));
+    let aside = PathBuf::from(name);
+    std::fs::rename(to, &aside).map_err(|_| None)?;
+    if std::fs::rename(tmp, to).is_ok() {
+        return Ok(());
+    }
+    match std::fs::rename(&aside, to) {
+        Ok(()) => Err(None),
+        Err(_) => Err(Some(aside)),
+    }
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -871,6 +908,90 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_program_is_put_in_place_and_the_one_before_is_put_aside() {
+        let h = crate::test_util::TempHome::new("headroom-install-in-place");
+        let to = h.join(exe("prog"));
+        let tmp = h.join(format!("{}.new", exe("prog")));
+        // nothing there yet: moved in
+        std::fs::write(&tmp, b"one").unwrap();
+        put_in_place(&tmp, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"one");
+        assert!(!tmp.exists());
+        // one there that nothing runs: replaced at once, nothing put aside
+        std::fs::write(&tmp, b"two").unwrap();
+        put_in_place(&tmp, &to).unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"two");
+        let aside: Vec<_> = std::fs::read_dir(&*h)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".old"))
+            .collect();
+        assert!(aside.is_empty(), "{aside:?}");
+        // the new one missing: the one there stays
+        assert!(put_in_place(&tmp, &to).is_err());
+        assert_eq!(std::fs::read(&to).unwrap(), b"two");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_one_put_aside_goes_back_when_the_new_one_cant_take_its_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let h = crate::test_util::TempHome::new("headroom-install-put-back");
+        let to = h.join("prog.exe");
+        let tmp = h.join("prog.exe.new");
+        std::fs::write(&to, b"before").unwrap();
+        std::fs::write(&tmp, b"new").unwrap();
+        // the new one held open without sharing: it can't be moved, so the one put aside goes back
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&tmp)
+            .unwrap();
+        assert_eq!(put_in_place(&tmp, &to), Err(None));
+        drop(held);
+        assert_eq!(std::fs::read(&to).unwrap(), b"before");
+        assert!(
+            std::fs::read_dir(&*h)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().ends_with(".old"))
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_program_still_running_is_replaced() {
+        let h = crate::test_util::TempHome::new("headroom-install-running");
+        let system = std::env::var_os("SystemRoot").map_or_else(
+            || std::path::PathBuf::from(r"C:\Windows"),
+            std::path::PathBuf::from,
+        );
+        let to = h.join("prog.exe");
+        std::fs::copy(system.join(r"System32\PING.EXE"), &to).unwrap();
+        let mut child = Command::new(&to)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let tmp = h.join("prog.exe.new");
+        std::fs::write(&tmp, b"new").unwrap();
+        // writing over a running program is refused
+        assert!(std::fs::copy(&tmp, &to).is_err());
+        let replaced = put_in_place(&tmp, &to);
+        let _ = child.kill();
+        let _ = child.wait();
+        replaced.unwrap();
+        assert_eq!(std::fs::read(&to).unwrap(), b"new");
+        // the one that ran is put aside as <name>.<ms>.old
+        assert!(std::fs::read_dir(&*h).unwrap().flatten().any(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("prog.exe.") && n.ends_with(".old")
+        }));
+    }
 
     #[test]
     fn install_tells_how_gemini_fetches_where_it_may_be_on_by_default() {
