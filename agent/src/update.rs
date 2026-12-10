@@ -472,17 +472,20 @@ fn private_and_empty(path: &Path) -> bool {
         && std::fs::read_dir(path).is_ok_and(|mut d| d.next().is_none())
 }
 
-/// The copies of this program an earlier update renamed aside in `bin` (`headroom.exe.<ms>.old`), deleted when nothing holds them
+/// The programs an earlier update or install renamed aside in `bin` (`headroom.exe.<ms>.old`, `headroomw.exe.<ms>.old`), deleted
+/// when nothing holds them. Not while that program itself is missing from `bin`: one put aside may then be the only copy left
 pub fn remove_aside(bin: &Path) {
     let Ok(entries) = std::fs::read_dir(bin) else {
         return;
     };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let is_aside = name
-            .strip_prefix(&format!("{}.", exe("headroom")))
-            .and_then(|rest| rest.strip_suffix(".old"))
-            .is_some_and(|ms| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()));
+        let is_aside = ["headroom", "headroomw"].iter().any(|program| {
+            name.strip_prefix(&format!("{}.", exe(program)))
+                .and_then(|rest| rest.strip_suffix(".old"))
+                .is_some_and(|ms| !ms.is_empty() && ms.bytes().all(|b| b.is_ascii_digit()))
+                && bin.join(exe(program)).is_file()
+        });
         if is_aside {
             let _ = std::fs::remove_file(e.path());
         }
@@ -1097,15 +1100,28 @@ mod tests {
             exe("headroomw"),
             format!("{}.new", exe("headroom")),
             format!("{}.x.old", exe("headroom")),
+            format!("{}.x.old", exe("headroomw")),
+            "other.exe.1700000000000.old".to_string(),
         ];
-        let gone = format!("{}.1700000000000.old", exe("headroom"));
-        for f in keep.iter().chain([&gone]) {
+        let gone = [
+            format!("{}.1700000000000.old", exe("headroom")),
+            format!("{}.1700000000001.old", exe("headroomw")),
+        ];
+        for f in keep.iter().chain(&gone) {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
         remove_aside(&dir);
-        assert!(!dir.join(&gone).exists());
+        for f in &gone {
+            assert!(!dir.join(f).exists(), "{f}");
+        }
         for f in &keep {
             assert!(dir.join(f).exists(), "{f}");
         }
+        // a program missing from the folder: what was put aside of it is kept (it may be the only copy left)
+        std::fs::remove_file(dir.join(exe("headroomw"))).unwrap();
+        let only = format!("{}.1700000000002.old", exe("headroomw"));
+        std::fs::write(dir.join(&only), b"x").unwrap();
+        remove_aside(&dir);
+        assert!(dir.join(&only).exists());
     }
 }
