@@ -25,7 +25,8 @@ pub const STOP_WAIT: Duration = Duration::from_secs(120);
 const START_WAIT: Duration = Duration::from_secs(30);
 /// How long a stop the agent already took is waited for (it releases its fetch turns, one request per provider, then exits)
 const TAKEN_STOP_WAIT: Duration = STOP_WAIT;
-/// Where earlier versions registered the agent on Windows (removed on install and uninstall)
+/// Where earlier versions registered the agent on Windows (removed on install and uninstall). The desktop client starts from a value of
+/// the same name, which stays: `names_the_agent` tells them apart
 pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 pub const RUN_VALUE: &str = "Headroom";
 pub const LAUNCH_LABEL: &str = "com.headroom.agent";
@@ -657,7 +658,8 @@ fn registration_label() -> String {
 }
 
 /// The registry entry earlier versions started the agent from (HKCU Run). Windows can leave it unstarted at sign-in, so the Startup
-/// folder replaced it: it is removed on install and uninstall
+/// folder replaced it: it is removed on install and uninstall. Only the agent's own: the desktop client's has the same name.
+/// True once no entry of the agent's is left
 #[cfg(windows)]
 fn remove_run_entry() -> bool {
     use std::os::windows::process::CommandExt;
@@ -666,12 +668,28 @@ fn remove_run_entry() -> bool {
             .args(args)
             .creation_flags(0x0800_0000)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
     };
-    !reg(&["query", RUN_KEY, "/v", RUN_VALUE]) || reg(&["delete", RUN_KEY, "/v", RUN_VALUE, "/f"])
+    match reg(&["query", RUN_KEY, "/v", RUN_VALUE]) {
+        Some(found) if names_the_agent(&found.stdout) => {
+            reg(&["delete", RUN_KEY, "/v", RUN_VALUE, "/f"]).is_some()
+        }
+        _ => true,
+    }
+}
+
+/// Whether what `reg query` printed for the Run value is the agent's registration: `"<folder>\headroomw.exe" agent`, as every
+/// version that used the Run key wrote it. The folder may be in any code page, so only the end is looked at
+#[cfg(windows)]
+fn names_the_agent(printed: &[u8]) -> bool {
+    String::from_utf8_lossy(printed).lines().any(|l| {
+        l.trim_end()
+            .to_ascii_lowercase()
+            .ends_with("\\headroomw.exe\" agent")
+    })
 }
 
 #[cfg(windows)]
@@ -908,6 +926,33 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_agents_own_run_entry_is_taken_for_it() {
+        let printed = |value: &str| {
+            format!("\r\n{RUN_KEY}\r\n    {RUN_VALUE}    REG_SZ    {value}\r\n\r\n").into_bytes()
+        };
+        assert!(names_the_agent(&printed(
+            r#""C:\Users\a b\.headroom\bin\headroomw.exe" agent"#
+        )));
+        assert!(names_the_agent(&printed(
+            r#""D:\Tools\HeadroomW.EXE" agent"#
+        )));
+        // a folder name in a code page that isn't UTF-8
+        let mut other = b"    Headroom    REG_SZ    \"C:\\Users\\\x97\xba".to_vec();
+        other.extend_from_slice(b"\\bin\\headroomw.exe\" agent\r\n");
+        assert!(names_the_agent(&other));
+        // the desktop client's, as it writes it now and as it did before
+        for client in [
+            r#""C:\Apps\Headroom\headroom-desktop.exe" --keep-running"#,
+            r#""C:\Apps\Headroom\headroom-desktop.exe""#,
+            r#""C:\Apps\headroomw.exe" agent\headroom-desktop.exe""#,
+        ] {
+            assert!(!names_the_agent(&printed(client)), "{client}");
+        }
+        assert!(!names_the_agent(b""));
+    }
 
     #[test]
     fn a_program_is_put_in_place_and_the_one_before_is_put_aside() {

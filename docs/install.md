@@ -330,7 +330,7 @@ From the same folder:
 `install` does four things:
 1. Copies `headroom` and `headroomw` to the `bin` folder under `~/.headroom` (or `HEADROOM_HOME`). It prints the location as `Executables:`.
 2. Registers the agent to start at login:
-   - Windows: a shortcut `Headroom.lnk` in your Startup folder for the windowless `headroomw.exe`. It shows in Settings › Apps › Startup, where it can be turned off (then it doesn't start at sign-in). The `Run` registry entry that earlier versions used is removed.
+   - Windows: a shortcut `Headroom.lnk` in your Startup folder for the windowless `headroomw.exe`. It shows in Settings › Apps › Startup, where it can be turned off (then it doesn't start at sign-in). The `Run` registry entry that earlier versions of the agent used is removed (the desktop client's, which has the same name, is kept).
    - macOS: a LaunchAgent. Its `PATH` includes the folders where `claude` and `codex` were found.
 3. Starts the agent.
 4. Prints the installed path and a ready-made statusLine setting.
@@ -489,7 +489,7 @@ If the widget can't schedule notifications on your iPhone, use a Shortcuts autom
 - **Claude safety stop:** fetching stopped because the agent could not confirm that `/usage` used no quota.
   - Possible causes: `/usage` did not finish in time, its result did not show the expected local-only output, or it may have been sent to the model.
   - After a safety stop, the agent does not run `/usage` again on its own.
-  - For Gemini, `logs/agent.log` then says what form the run had (`the run that stopped fetching`): its exit code and fixed names for what was missing, never the CLI's text.
+  - For Gemini, `logs/agent.log` then says what form the run had (`the run that stopped fetching`): its exit code, if it had one, and fixed names for what was missing, never the CLI's text. There is no such line when the agent couldn't read the run's output at all.
   - A `/usage` that didn't finish because the computer slept while it ran is not a safety stop (for Gemini too): the agent hands its turn to the other PCs and tries again at the next check. `headroom status` shows it as the last error. The same goes for one that ended on its own after such a sleep with a result, read whole, that neither confirms nor shows use (on macOS, the time limit doesn't count the sleep, so a run cut by one often ends this way). A result that shows use, or one not read whole, is still a safety stop, and so is an access denial in a result that can't confirm zero use (which also stops every PC, as below; a denial in a result that confirms zero use stops every PC only).
   - Before retrying: read the reason in `headroom status`, and check `claude --version` (a newer CLI may have changed `/usage`).
   - Retry once with `headroom collect --provider claude --force`, and check that `headroom status` shows a normal result.
@@ -584,7 +584,8 @@ token. It never touches Claude, Codex or Gemini. It is a preview: there is no in
      clear, dark or light.
    - **Behavior:** whether the notch opens when the pointer touches it or when it is clicked, how soon it folds after the pointer
      leaves, hiding it while a full-screen app (a game, a video) is in front, and starting Headroom when you sign in to Windows (a
-     `Headroom` value in your user's Run key, removed when you turn it off). Started that way, it is kept running: if it ends
+     `Headroom` value in your user's Run key, removed when you turn it off; installing or updating the agent
+     with 0.3.5 or earlier removed it too, so turn this on again if Headroom no longer starts). Started that way, it is kept running: if it ends
      abnormally (a crash, or ended from Task Manager) it starts again after a short wait, at most 5 times in 30 minutes. **Quit
      Headroom** ends it for the session. **Check for new versions** is off unless you turn it on: then Headroom asks GitHub once a
      day which release is the newest (also right after you turn it on, unless it asked less than an hour before; the request
