@@ -1366,9 +1366,10 @@ mod tests {
             (
                 vec![initialize(), account()],
                 FetchError::Timeout,
-                Run::Unknown,
+                Run::Ran(Outcome::Failed),
                 4,
             ),
+            (vec![initialize(), account()], eof, Run::Unknown, 4),
             (
                 vec![initialize(), json!({"id":2,"result":{"account":null}})],
                 eof,
@@ -1916,7 +1917,7 @@ mod tests {
         let (_root, home) = temp_home("suspended-preparing");
         let mut provider = test_provider(&home);
         provider.clock = Some(clock);
-        provider.collect_with(NOW, true, |_, _, q| {
+        let snap = provider.collect_with(NOW, true, |_, _, q| {
             waits_out(
                 q,
                 &[initialize(), account()],
@@ -1924,7 +1925,11 @@ mod tests {
                 &mut Writes,
             )
         });
-        assert_eq!(provider.take_run(), Some(Run::Unknown), "not counted");
+        assert_eq!(
+            snap.error.as_deref(),
+            Some(FetchError::Timeout.message()),
+            "not counted"
+        );
     }
 
     #[test]
@@ -1953,14 +1958,11 @@ mod tests {
             awake(first)
         }
 
-        for (clocks, error, run) in [
-            (
-                slept as fn(_) -> _,
-                FetchError::Suspended,
-                Run::Ran(Outcome::Failed),
-            ),
-            (awake, FetchError::Timeout, Run::Unknown),
-            (asleep_later, FetchError::Timeout, Run::Unknown),
+        for (clocks, error) in [
+            (slept as fn(_) -> _, FetchError::Suspended),
+            // a wait that ran out awake is tried again too, told as what it is
+            (awake, FetchError::Timeout),
+            (asleep_later, FetchError::Timeout),
         ] {
             let (_root, home) = temp_home("suspended");
             let mut provider = test_provider(&home);
@@ -1973,7 +1975,11 @@ mod tests {
                     &mut Vec::new(),
                 )
             });
-            assert_eq!(provider.take_run(), Some(run), "{error:?}");
+            assert_eq!(
+                provider.take_run(),
+                Some(Run::Ran(Outcome::Failed)),
+                "{error:?}"
+            );
             assert_eq!(snap.error.as_deref(), Some(error.message()));
             assert_eq!(snap.error_code, Some(ErrorCode::FetchFailed));
             // saved as a timeout: an earlier version reads the state back
@@ -1990,8 +1996,7 @@ mod tests {
             "read once, when the wait ended"
         );
         // asleep before the request that ran out was written (while the server was got ready, or during the handshake), awake
-        // through its wait:
-        // its result stays unknown
+        // through its wait: told as a timeout, not as cut off by the sleep
         static BEGUN: AtomicU32 = AtomicU32::new(0);
         fn asleep_before(first: ReadFirst) -> Option<(Duration, Duration)> {
             let s = Duration::from_secs;
@@ -2003,7 +2008,7 @@ mod tests {
         }
         let (_root, home) = temp_home("suspended-before");
         let mut provider = test_provider(&home);
-        provider.collect_with(NOW, true, |_, _, q| {
+        let snap = provider.collect_with(NOW, true, |_, _, q| {
             waits_out(
                 q,
                 &[initialize(), account()],
@@ -2011,7 +2016,7 @@ mod tests {
                 &mut Vec::new(),
             )
         });
-        assert_eq!(provider.take_run(), Some(Run::Unknown));
+        assert_eq!(snap.error.as_deref(), Some(FetchError::Timeout.message()));
         assert_eq!(
             BEGUN.load(Ordering::SeqCst),
             4,

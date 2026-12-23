@@ -610,15 +610,23 @@ pub trait GeminiCli: Send {
     /// `agy usage` run with `bin` in `cwd` (an empty folder of its own): the result's `command.data`, only once the run said
     /// that nothing was used (check_usage_result). `offline_known`: the OS and agy version are ones its offline failure was seen on
     fn usage(&mut self, bin: &Path, cwd: &Path, offline_known: bool) -> Result<Value, UsageError>;
+    /// The form of the last `usage` run when it was a safety stop (output_form), for the log. Taken once
+    fn take_stopped_form(&mut self) -> Option<String> {
+        None
+    }
 }
 
 pub struct RealCli {
     cfg: GeminiConfig,
+    stopped_form: Option<String>,
 }
 
 impl RealCli {
     pub fn new(cfg: GeminiConfig) -> Self {
-        Self { cfg }
+        Self {
+            cfg,
+            stopped_form: None,
+        }
     }
 }
 
@@ -649,7 +657,15 @@ impl GeminiCli for RealCli {
         let mut cmd = agy_command(bin);
         // The fixed arguments as they are (no shell), an empty standard input, hidden and at a low priority (run_capturing)
         cmd.args(usage_args()).current_dir(cwd);
-        classify_usage_output(run_capturing(cmd, USAGE_TIMEOUT), offline_known)
+        let run = run_capturing(cmd, USAGE_TIMEOUT);
+        let form = run.as_ref().ok().map(output_form);
+        let result = classify_usage_output(run, offline_known);
+        self.stopped_form = form.filter(|_| matches!(result, Err(UsageError::Stop(_))));
+        result
+    }
+
+    fn take_stopped_form(&mut self) -> Option<String> {
+        self.stopped_form.take()
     }
 }
 
@@ -950,6 +966,144 @@ fn result_denied(stdout: &str) -> bool {
     })
 }
 
+/// The form of a run that ended on its own, for the log when it stopped fetching: its exit code and which of this file's fixed names
+/// fit each output, never any of the CLI's text. Without it, what made a stop can't be told afterwards
+fn output_form(out: &RunOutput) -> String {
+    let mut form = out
+        .code
+        .map_or("no exit code".to_string(), |c| format!("exit {c}"));
+    if out.slept {
+        form.push_str(", the computer slept");
+    }
+    if !out.complete {
+        form.push_str(", output not read whole");
+    }
+    format!(
+        "{form}; output: {}; error output: {}",
+        text_form(&out.stdout),
+        text_form(&out.stderr)
+    )
+}
+
+/// One output's form (output_form)
+fn text_form(text: &str) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return "none".into();
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(v) if v.is_object() => {
+            let error = error_text(v.get("error"));
+            format!("a result ({}){}", result_form(&v), words_form(&error))
+        }
+        Ok(_) => "JSON of another shape".into(),
+        Err(_) => {
+            let lines = match text.lines().count() {
+                1 => "one line".to_string(),
+                n => format!("{n} lines"),
+            };
+            let cut = if super::cut_json(text) {
+                " with JSON in it"
+            } else {
+                ""
+            };
+            format!("{lines}{cut}{}", words_form(&text.to_ascii_lowercase()))
+        }
+    }
+}
+
+/// What a result says in each field check_usage_result looks at
+fn result_form(v: &Value) -> String {
+    let command = v.get("command");
+    [
+        match v.get("status").and_then(Value::as_str) {
+            Some("SUCCESS") => "status SUCCESS",
+            Some("ERROR") => "status ERROR",
+            Some(_) => "another status",
+            None => "no status",
+        },
+        match v.get("conversation_id") {
+            None | Some(Value::Null) => "no conversation field",
+            Some(c) if c.as_str() == Some("") => "no conversation",
+            Some(_) => "a conversation",
+        },
+        match v.get("num_turns") {
+            None => "no turn count",
+            Some(n) if n.as_u64() == Some(0) => "0 turns",
+            Some(_) => "turns not 0",
+        },
+        match v.get("usage") {
+            Some(u) if u.is_object() && !counters_zero(u) => "counters not all 0",
+            Some(u) if u.get("total_tokens").is_some() => "counters 0",
+            Some(u) if u.is_object() => "no total counter",
+            _ => "no counters",
+        },
+        match command.and_then(|c| c.get("name")).and_then(Value::as_str) {
+            Some("usage") => "the usage command",
+            Some(_) => "another command",
+            None => "no command name",
+        },
+        match command.and_then(|c| c.get("data")) {
+            Some(d) if d.is_object() => "data",
+            _ => "no data",
+        },
+    ]
+    .join(", ")
+}
+
+/// The names of the causes a text (lowercase) mentions, as " naming a, b". A denial and a rate limit are told as the stops tell them
+fn words_form(text: &str) -> String {
+    const CAUSES: [(&str, &[&str]); 9] = [
+        ("the quota request", &["retrieving quota summary"]),
+        ("no connection", &["dial tcp", "connection refused"]),
+        ("no address found", &["no such host"]),
+        (
+            "a time limit",
+            &["timeout", "timed out", "deadline exceeded"],
+        ),
+        (
+            "a connection cut",
+            &[
+                "connection reset",
+                "forcibly closed",
+                "unexpected eof",
+                "broken pipe",
+            ],
+        ),
+        ("a secure connection", &["tls:", "x509", "certificate"]),
+        (
+            "sign-in",
+            &["sign in", "signed in", "log in", "logged in", "oauth"],
+        ),
+        ("an API key", &["api key", "api_key"]),
+        ("a crash", &["panic:", "goroutine", "fatal error"]),
+    ];
+    let mut named: Vec<&str> = CAUSES
+        .iter()
+        .filter(|(_, words)| words.iter().any(|w| text.contains(w)))
+        .map(|(name, _)| *name)
+        .collect();
+    // A status as a whole term after what names it, never a number in a name
+    if ["500", "502", "503", "504"].iter().any(|n| {
+        ["code ", "code: ", "status ", "status: ", "http "]
+            .iter()
+            .any(|lead| super::has_term(text, &format!("{lead}{n}")))
+    }) {
+        named.push("a server error");
+    }
+    if super::says_access_denied(text) {
+        named.push("a denial");
+    }
+    if super::says_rate_limited(text) {
+        named.push("a rate limit");
+    }
+    if named.is_empty() {
+        String::new()
+    } else {
+        format!(" naming {}", named.join(", "))
+    }
+}
+
 /// classify_usage_output of a run that ended on its own
 fn classify_finished(out: RunOutput, offline_known: bool) -> Result<Value, UsageError> {
     match out {
@@ -1176,10 +1330,10 @@ fn stderr_failure(text: &str, code: Option<i32>) -> Option<Diag> {
 
 /// The agy versions whose offline failure (quota_fetch_failed) was seen on a real machine, on Windows 11 (default_on_os). Elsewhere
 /// that form stays a safety stop
-pub const OFFLINE_FORM_VERSIONS: &[&str] = &["1.5.22"];
+pub const OFFLINE_FORM_VERSIONS: &[&str] = &["1.5.22", "1.6.3"];
 
 /// Whether a run is `agy usage`'s own report that it couldn't reach the service for the quota, in the one form seen on a real machine
-/// (agy 1.5.22, offline): exit 1 and one line, "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get
+/// (agy 1.5.22 and 1.6.3, offline): exit 1 and one line, "Error: retrieving quota summary: failed to retrieve user quota summary: failed to get
 /// load code assist response: Post ...: ... dial tcp ...", nothing of a crash. Any other failure (signed out among them: its form
 /// isn't confirmed) stays unconfirmed
 fn quota_fetch_failed(stderr: &str, code: Option<i32>) -> bool {
@@ -2100,6 +2254,12 @@ impl GeminiProvider {
                 self.state.guard_tripped = true;
                 self.state.last_error = Some(d);
                 self.log_diag("usage (stopped by safety guard)", d);
+                if let Some(form) = self.cli.take_stopped_form() {
+                    let version = self.state.cli_version.as_deref().unwrap_or("unknown");
+                    self.log.log(&format!(
+                        "gemini: the run that stopped fetching (agy {version}): {form}"
+                    ));
+                }
             }
         }
     }
@@ -2644,6 +2804,8 @@ mod tests {
         offline: Vec<bool>,
         /// Run while /usage runs (an input or a refusal arriving meanwhile)
         during: Option<During>,
+        /// The form told of a run that was a safety stop
+        form: Option<String>,
     }
 
     #[derive(Clone, Default)]
@@ -2692,6 +2854,9 @@ mod tests {
                 Err(d) if d.error_code() == ErrorCode::SafetyStop => Err(UsageError::Stop(d)),
                 Err(d) => Err(UsageError::Retry(d)),
             }
+        }
+        fn take_stopped_form(&mut self) -> Option<String> {
+            self.0.lock().unwrap().form.take()
         }
     }
 
@@ -3523,7 +3688,7 @@ mod tests {
     }
 
     #[test]
-    fn the_offline_form_is_known_only_on_windows_11_with_agy_1_5_22() {
+    fn the_offline_form_is_known_only_on_windows_11_with_the_agy_versions_it_was_seen_on() {
         let run = |version: &str, os: bool| {
             let h = home(&format!("offline-{version}-{os}"));
             let fake = Fake::default();
@@ -3538,6 +3703,81 @@ mod tests {
         assert_eq!(run("1.5.22", true), [true]);
         assert_eq!(run("1.5.22", false), [false]);
         assert_eq!(run("1.5.23", true), [false]);
+        assert_eq!(run("1.6.3", true), [true]);
+        assert_eq!(run("1.6.3", false), [false]);
+    }
+
+    #[test]
+    fn the_form_of_a_stopped_run_names_its_cause_and_never_its_text() {
+        let form =
+            |stdout: &str, stderr: &str, code| output_form(&out(stdout, stderr, code).unwrap());
+        assert_eq!(
+            form(
+                "",
+                "Error: retrieving quota summary: Post \"https://host/secret\": dial tcp: lookup host: no such host\n",
+                Some(1)
+            ),
+            "exit 1; output: none; error output: one line naming the quota request, no connection, no address found"
+        );
+        // a number in a name is no status
+        assert_eq!(
+            form(
+                "",
+                "open quota-429.json: failed\nopen 503.txt: failed",
+                Some(1)
+            ),
+            "exit 1; output: none; error output: 2 lines"
+        );
+        assert_eq!(
+            form("", "RESOURCE_EXHAUSTED (code 429): secret", Some(1)),
+            "exit 1; output: none; error output: one line naming a rate limit"
+        );
+        assert_eq!(
+            form("secret\nwords", "", None),
+            "no exit code; output: 2 lines; error output: none"
+        );
+        let mut result = fixture("usage-pro.json");
+        assert_eq!(
+            form(&result.to_string(), "", Some(1)),
+            "exit 1; output: a result (status SUCCESS, no conversation, 0 turns, counters 0, the usage command, data); error output: none"
+        );
+        result["conversation_id"] = serde_json::json!("secret-id");
+        result["num_turns"] = serde_json::json!(1);
+        result["usage"]["total_tokens"] = serde_json::json!(7);
+        result["status"] = serde_json::json!("secret status");
+        result["command"] = serde_json::json!({"name": "secret"});
+        result["error"] = serde_json::json!({"code": 503, "message": "secret@example.com"});
+        assert_eq!(
+            form(&result.to_string(), "[\"secret\"]", Some(0)),
+            "exit 0; output: a result (another status, a conversation, turns not 0, counters not all 0, another command, no data) naming a server error; error output: JSON of another shape"
+        );
+        assert_eq!(
+            form("{}", "", Some(0)),
+            "exit 0; output: a result (no status, no conversation field, no turn count, no counters, no command name, no data); error output: none"
+        );
+        let mut cut = out("{\"status\":\"secret", "", Some(0)).unwrap();
+        cut.complete = false;
+        cut.slept = true;
+        assert_eq!(
+            output_form(&cut),
+            "exit 0, the computer slept, output not read whole; output: one line with JSON in it; error output: none"
+        );
+    }
+
+    #[test]
+    fn a_safety_stop_logs_the_form_of_its_run_once() {
+        let h = home("stopped-form");
+        let fake = Fake::default();
+        fake.reply(vec![Err(Diag::Unverifiable), Ok(fixture("usage-pro.json"))]);
+        fake.0.lock().unwrap().form = Some("exit 1; output: none".into());
+        identify(&h, "a@example.com", NOW);
+        let mut p = provider(&h, &fake);
+        p.log = Logger::file(&h);
+        p.collect(NOW, false);
+        p.collect(NOW + MINUTE_MS, true);
+        let log = std::fs::read_to_string(h.join("logs").join("agent.log")).unwrap();
+        let line = "gemini: the run that stopped fetching (agy 1.5.22): exit 1; output: none";
+        assert_eq!(log.matches(line).count(), 1, "{log}");
     }
 
     #[cfg(unix)]

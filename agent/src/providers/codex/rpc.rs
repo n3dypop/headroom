@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 use super::{FetchError, Outcome, Query, Run};
 use crate::providers::claude::{background_command, resolve_bin};
 
-const RPC_TIMEOUT: Duration = Duration::from_secs(10);
+/// The whole exchange, the server's start included. Long enough for a slow reply to be read all the same: a rate limit or a denial
+/// told late still reaches every PC, where a wait that ran out is only this PC's failure
+const RPC_TIMEOUT: Duration = Duration::from_secs(20);
 const EXIT_GRACE: Duration = Duration::from_secs(1);
 const MAX_LINE_BYTES: u64 = 1024 * 1024;
 
@@ -176,14 +178,16 @@ impl Connection<'_> {
                 Err(FetchError::RateLimited { retry_ms }) => Outcome::RateLimited {
                     retry_ms: *retry_ms,
                 },
-                // A complete reply is known. Success requires both replies and a usable observation. A wait cut off by the
-                // computer's sleep is an ordinary failure too, tried again (not a result left unknown, which would stop fetching
-                // until the user replaced it)
+                // A complete reply is known. Success requires both replies and a usable observation. A wait that ran out, or was
+                // cut off by the computer's sleep, is an ordinary failure too, tried again (not a result left unknown, which would
+                // stop fetching on every PC until the user replaced it): both requests only read (the limits are one GET, no
+                // model runs), so asking again uses nothing, and a denial the late reply held is told again by the next one
                 Ok(_)
                 | Err(
                     FetchError::Remote
                     | FetchError::Unsupported
                     | FetchError::SignedOut
+                    | FetchError::Timeout
                     | FetchError::Suspended,
                 ) => Outcome::Failed,
                 _ => return result,
