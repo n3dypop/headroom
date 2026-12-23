@@ -40,7 +40,8 @@ pub enum Run {
     NotRun,
     /// The query ran and its outcome is known
     Ran(Outcome),
-    /// The query may have run and its outcome can't be confirmed (a timeout, output cut): the shared state waits for the user
+    /// The query may have run and its outcome can't be confirmed (a connection lost, output cut, a run past its deadline
+    /// that may have used something): the shared state waits for the user
     Unknown,
 }
 
