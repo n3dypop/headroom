@@ -216,6 +216,12 @@ public func eventLimit(_ e: Event) -> String? {
     return name
 }
 
+/** The limit in a row of the history, where only an icon or a dot tells the provider: Gemini's Claude models say whose they are */
+func historyLimit(_ e: Event) -> String? {
+    guard let limit = eventLimit(e), e.scope == "Claude and GPT", limit.hasPrefix("Claude ") else { return eventLimit(e) }
+    return "Claude (Gemini) " + limit.dropFirst("Claude ".count)
+}
+
 // MARK: - Days and times in the local time zone
 
 /** A time as the local clock reads it (milliseconds, as if UTC) */
@@ -308,7 +314,7 @@ public func historyModel(_ events: [Event], provider: String?, _ now: Double, _ 
         let at = parseTime(e.createdAt)
         let day = at.isFinite ? dayLabel(at, now, tz) : ""
         if days.last?.day != day { days.append(HistoryDay(day: day, rows: [])) }
-        days[days.count - 1].rows.append(HistoryRow(time: at.isFinite ? timeOfDay(at, tz) : "", provider: e.provider, limit: eventLimit(e),
+        days[days.count - 1].rows.append(HistoryRow(time: at.isFinite ? timeOfDay(at, tz) : "", provider: e.provider, limit: historyLimit(e),
                                                     what: eventPhrase(e)))
     }
     return days

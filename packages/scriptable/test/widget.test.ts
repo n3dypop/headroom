@@ -5416,6 +5416,9 @@ test("other makers' models a provider offers (Gemini's Claude and GPT): last on 
   assert.equal(lib.rowLabel(third.rows[2].window), "Claude wk");
   assert.equal(lib.rowLabel({ ...third.rows[2].window, id: "partner_five_hour" }), "Claude 5h");
   assert.equal(lib.limitLabel(third.rows[2].window), "Claude weekly");
+  // the history tells the provider by an icon only, so it is named there
+  assert.equal(lib.historyLimit({ window_id: "partner_seven_day", scope: "Claude and GPT", label: "partner_seven_day" }), "Claude (Gemini) weekly");
+  assert.equal(lib.historyLimit({ window_id: "seven_day", scope: null, label: "seven_day" }), "Weekly");
   // it never makes the text of the columns smaller than the provider's own limits do
   for (const screen of [{ width: 375, height: 667 }, { width: 390, height: 844 }, { width: 440, height: 956 }]) {
     const sizes = (v: any) => {

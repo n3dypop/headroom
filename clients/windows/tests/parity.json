@@ -92304,7 +92304,7 @@
   {
    "name": "every kind, by day",
    "body": {
-    "last_seq": 13,
+    "last_seq": 14,
     "oldest_seq": 1,
     "events": [
      {
@@ -92507,6 +92507,25 @@
       "scope": null,
       "cycle": "c1",
       "threshold": 95,
+      "used_percent": null,
+      "eta_minutes": null,
+      "resets_at": null,
+      "blocked": null,
+      "error_code": null,
+      "confirmed": null,
+      "last_received_at": null,
+      "boundary": "#0"
+     },
+     {
+      "seq": 14,
+      "created_at": "2026-11-16T13:02:00.000Z",
+      "kind": "limit",
+      "provider": "gemini",
+      "window_id": "partner_seven_day",
+      "label": "partner_seven_day",
+      "scope": "Claude and GPT",
+      "cycle": "c1",
+      "threshold": null,
       "used_percent": null,
       "eta_minutes": null,
       "resets_at": null,
@@ -92549,7 +92568,7 @@
    },
    "provider": null,
    "events": {
-    "last_seq": 13,
+    "last_seq": 14,
     "oldest_seq": 1,
     "events": [
      {
@@ -92779,10 +92798,40 @@
       "confirmed": null,
       "last_received_at": null,
       "boundary": "#0"
+     },
+     {
+      "seq": 14,
+      "created_at": "2026-11-16T13:02:00.000Z",
+      "kind": "limit",
+      "provider": "gemini",
+      "window_id": "partner_seven_day",
+      "label": "partner_seven_day",
+      "scope": "Claude and GPT",
+      "cycle": "c1",
+      "threshold": null,
+      "used_percent": null,
+      "eta_minutes": null,
+      "resets_at": null,
+      "blocked": null,
+      "error_code": null,
+      "confirmed": null,
+      "last_received_at": null,
+      "boundary": "#0"
      }
     ]
    },
    "history": [
+    {
+     "day": "Today",
+     "rows": [
+      {
+       "time": "22:02",
+       "provider": "gemini",
+       "limit": "Claude (Gemini) weekly",
+       "what": "⊘ Limit reached"
+      }
+     ]
+    },
     {
      "day": "",
      "rows": [
@@ -92890,7 +92939,7 @@
   {
    "name": "one provider's",
    "body": {
-    "last_seq": 13,
+    "last_seq": 14,
     "oldest_seq": 1,
     "events": [
      {
@@ -93093,6 +93142,25 @@
       "scope": null,
       "cycle": "c1",
       "threshold": 95,
+      "used_percent": null,
+      "eta_minutes": null,
+      "resets_at": null,
+      "blocked": null,
+      "error_code": null,
+      "confirmed": null,
+      "last_received_at": null,
+      "boundary": "#0"
+     },
+     {
+      "seq": 14,
+      "created_at": "2026-11-16T13:02:00.000Z",
+      "kind": "limit",
+      "provider": "gemini",
+      "window_id": "partner_seven_day",
+      "label": "partner_seven_day",
+      "scope": "Claude and GPT",
+      "cycle": "c1",
+      "threshold": null,
       "used_percent": null,
       "eta_minutes": null,
       "resets_at": null,
@@ -93135,7 +93203,7 @@
    },
    "provider": "codex",
    "events": {
-    "last_seq": 13,
+    "last_seq": 14,
     "oldest_seq": 1,
     "events": [
      {
@@ -93355,6 +93423,25 @@
       "window_id": "five_hour",
       "label": "five_hour",
       "scope": null,
+      "cycle": "c1",
+      "threshold": null,
+      "used_percent": null,
+      "eta_minutes": null,
+      "resets_at": null,
+      "blocked": null,
+      "error_code": null,
+      "confirmed": null,
+      "last_received_at": null,
+      "boundary": "#0"
+     },
+     {
+      "seq": 14,
+      "created_at": "2026-11-16T13:02:00.000Z",
+      "kind": "limit",
+      "provider": "gemini",
+      "window_id": "partner_seven_day",
+      "label": "partner_seven_day",
+      "scope": "Claude and GPT",
       "cycle": "c1",
       "threshold": null,
       "used_percent": null,

@@ -1610,6 +1610,12 @@ function eventLimit(e) {
   return e.window_id ? limitName({ id: e.window_id, scope: e.scope, label: e.label }) : null;
 }
 
+/** The limit in a row of the history, where only an icon tells the provider: Gemini's Claude models say whose they are */
+function historyLimit(e) {
+  const limit = eventLimit(e);
+  return limit && e.scope === "Claude and GPT" ? limit.replace(/^Claude /, "Claude (Gemini) ") : limit;
+}
+
 /** Full name of a limit, as notification titles say it (5h limit, Weekly limit, Fable weekly limit) */
 function fullLimitName(w) {
   const scope = scopeName(w.scope);
@@ -2431,7 +2437,7 @@ function detailHtml(input) {
       history += `${day === null ? "" : "</ul>"}<h4>${esc(label)}</h4><ul class="events">`;
       day = label;
     }
-    const limit = eventLimit(e);
+    const limit = historyLimit(e);
     history += `<li><time>${esc(date ? timeOfDay(date) : "")}</time><i class="ic${e.provider ? ` ic-${e.provider}` : ""}"></i>` +
       `${limit ? `<span class="lim">${esc(limit)}</span>` : ""}<span class="what">${esc(eventPhrase(e))}</span></li>`;
   }
@@ -6046,7 +6052,7 @@ if (typeof Script !== "undefined" && typeof ListWidget !== "undefined") {
   module.exports = {
     HEADROOM_VERSION, VIEW_VERSION, KEYCHAIN_CONFIG, KEYCHAIN_CURRENT, KEYCHAIN_LEGACY, MAX_WINDOWS, normalizeBaseUrl, buildRequest, validateSetup, sanitizeView,
     atDisplayTime, heldByWeekly, recentSettledAt, shortMark, selectWindows, groupsOf, barSegments, barWidths, windowName, limitLabel, shortName,
-    percentText, compactPercent, parseParameter, lockMissing, LIMIT_NAMES, mostFirst, sortRows, demoResult, DEMO_SCENARIOS, rowPlan, textWidth, fittedSizes, ringOf, ringImage, LOCK_RINGS, lockPicks, drawLockPair, drawLockOthers, othersMissing, LOCK_TITLE_WIDTH, LOCK_TEXT, LOCK_LINE_WIDTH, LOCK_SHORT_WORDS, fitSize, countdownWidth, INLINE_WIDTH, SHORT_ERROR_NAMES, timeShort, whenShort, TIME_SYMBOLS, limitName, refreshAfter, inlineText, segmentShape, BRAND_COLORS, ICONS, ALT_ICONS, KEYCHAIN_ICONS, readIconChoice, currentIcons, pngAspect, iconBox, iconSlot, lockSlack, lockOrder, KEYCHAIN_APPEARANCE, readAppearance, rowLabel, KEYCHAIN_GUIDES, readGuides, guidesImage, GUIDE_COLORS, themed, pageAppearance, WIDGET_BG, transparentShown,
+    percentText, compactPercent, parseParameter, lockMissing, LIMIT_NAMES, mostFirst, sortRows, demoResult, DEMO_SCENARIOS, rowPlan, textWidth, fittedSizes, ringOf, ringImage, LOCK_RINGS, lockPicks, drawLockPair, drawLockOthers, othersMissing, LOCK_TITLE_WIDTH, LOCK_TEXT, LOCK_LINE_WIDTH, LOCK_SHORT_WORDS, fitSize, countdownWidth, INLINE_WIDTH, SHORT_ERROR_NAMES, timeShort, whenShort, TIME_SYMBOLS, limitName, historyLimit, refreshAfter, inlineText, segmentShape, BRAND_COLORS, ICONS, ALT_ICONS, KEYCHAIN_ICONS, readIconChoice, currentIcons, pngAspect, iconBox, iconSlot, lockSlack, lockOrder, KEYCHAIN_APPEARANCE, readAppearance, rowLabel, KEYCHAIN_GUIDES, readGuides, guidesImage, GUIDE_COLORS, themed, pageAppearance, WIDGET_BG, transparentShown,
     CHART_ROWS_MARGIN, LARGE_LIFT, SMALL_SPREAD_MAX, TREND_MIN_HEIGHT, TREND_GAP, REFRESH_TITLE, REFRESH_SYMBOL, REFRESH_FONT, REFRESH_ROW, REFRESH_GAP, trendChrome, SIZE_CONTENT, paceText, sanitizeHistory, sparkLines, trendWindows, clockText, widgetSize, PADDING, drawnJunction,
     projectionOf, barSegmentsAt, barPieces, freshnessOf, resetShort, rowMark, SCALES, WARN_MARK, BAR_COLORS, PROVIDER_ORDER, NOT_AVAILABLE, trendDrawOrder, lineHeight, subHeight, rowHeightOf, FRESH_COLORS, fitRows, groupHeight, thinPoints, paceOf, visibleRows, sanitizeBoundaries, layoutGroups, rowRank, trendSeries, timerWidth, remainingText, trendY, TREND_HOURS, weekRange, dayStarts, trendX, WEEKDAYS, resetTimes, cycleEnd, scopeName, RESET_MARK, limitLifted, clipSegment, paceGuide, forecastSegment, trendMarks,
     splitNotify, notifyPrefs, reminderPlan, reconcileReminders, reminderId, sanitizeEvents, selectAlerts, alertNotifications, sampleNotifications, eventPhrase, notifyTitle, SYMBOLS, eventsFileName, eventsCursor,

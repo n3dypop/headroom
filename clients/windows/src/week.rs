@@ -277,6 +277,17 @@ pub fn event_limit(e: &Event) -> Option<String> {
     })
 }
 
+/** The limit in a row of the history, where only an icon or a dot tells the provider: Gemini's Claude models say whose they are */
+fn history_limit(e: &Event) -> Option<String> {
+    let limit = event_limit(e)?;
+    Some(match limit.strip_prefix("Claude ") {
+        Some(rest) if e.scope.as_deref() == Some("Claude and GPT") => {
+            format!("Claude (Gemini) {rest}")
+        }
+        _ => limit,
+    })
+}
+
 // ---- Days and times in the local time zone ----
 
 fn local(ms: f64, tz: &TimeZone) -> Option<jiff::Zoned> {
@@ -384,7 +395,7 @@ pub fn history_model(
                     String::new()
                 },
                 provider: e.provider,
-                limit: event_limit(e),
+                limit: history_limit(e),
                 what: event_phrase(e),
             });
         }

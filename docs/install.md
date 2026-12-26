@@ -447,7 +447,7 @@ Headroom can also show Gemini's limits, read with Google's Antigravity CLI (`agy
 
 iOS decides how often widgets refresh, usually every 15–60 minutes. Countdowns to the reset keep running between refreshes. With Scriptable 1.8 or newer, a home screen widget also has a small **Refresh** at its bottom right: tap it to refresh the widget now, as an automatic refresh does (it reads your server, and its events when the widget's Parameter has `notify` and **Limit alerts** are on; it never uses any limit). It is there after a failed fetch too, to try again.
 
-**Details:** tap the widget to open a details page in Scriptable: every limit with its reset time, pace, forecast and confidence, the weekly chart, and recent events. A provider whose last fetch failed says so there, with what to do. On a medium or large widget, each provider's column opens that provider. You can also choose **Details** in the app menu. Gemini's limits for the Claude and GPT models it offers are shown there, and on a home screen widget too where its rows leave room (after Gemini's own limits, as **C+G**).
+**Details:** tap the widget to open a details page in Scriptable: every limit with its reset time, pace, forecast and confidence, the weekly chart, and recent events. A provider whose last fetch failed says so there, with what to do. On a medium or large widget, each provider's column opens that provider. You can also choose **Details** in the app menu. Gemini's limits for the Claude models it offers are shown there, and on a home screen widget too where its rows leave room (after Gemini's own limits, as **Claude**).
 
 **Notifications** (optional):
 

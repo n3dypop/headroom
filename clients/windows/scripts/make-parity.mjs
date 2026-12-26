@@ -210,7 +210,7 @@ function historyModel(events, provider, now) {
     days[days.length - 1].rows.push({
       time: date ? timeOfDay(date) : "",
       provider: e.provider,
-      limit: e.window_id ? lib.limitName({ id: e.window_id, scope: e.scope, label: e.label }) : null,
+      limit: lib.historyLimit(e),
       what: lib.eventPhrase(e),
     });
   }
@@ -577,6 +577,7 @@ const events = [];
     e(9, "anomalous", 300, { provider: "gemini", window_id: "seven_day_argon", scope: "Argon", label: "seven_day_argon" }),
     e(10, "limit", 60, { provider: "gemini", window_id: null }),
     e(11, "threshold", 5, { threshold: 95, provider: "codex", window_id: "window_120m", label: "window_120m" }),
+    e(14, "limit", 3, { provider: "gemini", window_id: "partner_seven_day", scope: "Claude and GPT", label: "partner_seven_day" }),
     { seq: 12, kind: "boom", created_at: at(-1) },
     { seq: 0, kind: "limit", created_at: at(-1) },
     e(13, "soon", 2, { threshold: null, created_at: "later" }),
@@ -586,8 +587,8 @@ const events = [];
     const sane = lib.sanitizeEvents(JSON.parse(JSON.stringify(b)));
     events.push({ name, body: b, provider, events: sane, history: historyModel(sane ? sane.events : null, provider, NOW) });
   };
-  add("every kind, by day", { last_seq: 13, oldest_seq: 1, events: list });
-  add("one provider's", { last_seq: 13, oldest_seq: 1, events: list }, "codex");
+  add("every kind, by day", { last_seq: 14, oldest_seq: 1, events: list });
+  add("one provider's", { last_seq: 14, oldest_seq: 1, events: list }, "codex");
   add("more than 30", { last_seq: 139, oldest_seq: 100, events: [...many].reverse() });
   add("none", { last_seq: 0, oldest_seq: null, events: [] });
   add("a bad last seq", { last_seq: -1, events: [] });
