@@ -38,9 +38,8 @@ let ERROR_NAMES: [(String, String)] = [
     ("login_required", "Sign in required"), ("not_installed", "Not installed"), ("fetch_failed", "Couldn't fetch"),
     ("safety_stop", "Paused for safety"), ("account_changed", "Account changed, paused"), ("access_denied", "Access denied"),
 ]
-private let SCOPE_NAMES: [(String, String)] = [("Codex extra", "Extra"), ("codex_other", "Other"), ("Claude and GPT", "Claude/GPT")]
-/** Shorter names where a column has room for about "Argon wk" */
-private let WIDGET_SCOPE_NAMES: [(String, String)] = [("Claude and GPT", "C+G")]
+/** The other makers' models Gemini offers through Antigravity (sent as "Claude and GPT") are Claude's only since GPT-OSS left it */
+private let SCOPE_NAMES: [(String, String)] = [("Codex extra", "Extra"), ("codex_other", "Other"), ("Claude and GPT", "Claude")]
 
 func lookup(_ table: [(String, String)], _ key: String) -> String? {
     table.first { $0.0 == key }?.1
@@ -811,11 +810,12 @@ func windowNameOf(_ id: String, _ label: String) -> String {
     return plainWord(label) ? label : "Limit"
 }
 
+/** A scope's name, on the rows and in the details */
 func scopeName(_ scope: String) -> String {
-    lookup(WIDGET_SCOPE_NAMES, scope) ?? lookup(SCOPE_NAMES, scope) ?? (plainWord(scope) ? scope : "Other")
+    lookup(SCOPE_NAMES, scope) ?? (plainWord(scope) ? scope : "Other")
 }
 
-/** A row's heading: "5h limit", "Wk limit", "Fable wk", "C+G 5h" */
+/** A row's heading: "5h limit", "Wk limit", "Fable wk", "Claude 5h" */
 func rowLabel(_ w: Window) -> String {
     let name = windowName(w)
     let short = name == "Weekly" ? "Wk" : name == "Monthly" ? "Mo" : name
@@ -1110,15 +1110,10 @@ private func detailTiles(_ s: Shown, _ now: Double) -> [Tile] {
     return tiles
 }
 
-/** A scope's name in the details (fuller than the widget's columns: Claude/GPT) */
-func detailScopeName(_ scope: String) -> String {
-    lookup(SCOPE_NAMES, scope) ?? (plainWord(scope) ? scope : "Other")
-}
-
-/** A limit's heading in the details: "5h limit", "Weekly limit", "Fable weekly", "Claude/GPT 5h" */
+/** A limit's heading in the details: "5h limit", "Weekly limit", "Fable weekly", "Claude 5h" */
 private func limitLabel(_ w: Window) -> String {
     let name = windowName(w)
-    if let scope = w.scope, !scope.isEmpty { return "\(detailScopeName(scope)) \(name.lowercased())" }
+    if let scope = w.scope, !scope.isEmpty { return "\(scopeName(scope)) \(name.lowercased())" }
     return "\(name) limit"
 }
 

@@ -377,8 +377,11 @@ const ERROR_NAMES = {
 function own(table, key) {
   return typeof key === "string" && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
 }
-/** Short display names for some scopes (names from KNOWN_SCOPES in packages/core) */
-const SCOPE_NAMES = { "Codex extra": "Extra", codex_other: "Other", "Claude and GPT": "Claude/GPT" };
+/**
+ * Short display names for some scopes (names from KNOWN_SCOPES in packages/core). The other makers' models Gemini offers through
+ * Antigravity are Claude's only since GPT-OSS left it; the name they are sent under stays
+ */
+const SCOPE_NAMES = { "Codex extra": "Extra", codex_other: "Other", "Claude and GPT": "Claude" };
 /**
  * Display name of a scope: its short name if known, the scope itself if it is one plain word (letters, digits, . _ -, up to 24), otherwise
  * "Other" (what a notification or the lock screen shows never carries an unexpected string)
@@ -386,11 +389,6 @@ const SCOPE_NAMES = { "Codex extra": "Extra", codex_other: "Other", "Claude and 
 function scopeName(scope) {
   if (!scope) return null;
   return own(SCOPE_NAMES, scope) ?? (/^[A-Za-z0-9][A-Za-z0-9._-]{0,23}$/.test(scope) ? scope : "Other");
-}
-/** Shorter names on the widgets, where a column has room for about "Argon wk" (the details keep SCOPE_NAMES: Claude/GPT weekly) */
-const WIDGET_SCOPE_NAMES = { "Claude and GPT": "C+G" };
-function widgetScopeName(scope) {
-  return scope ? own(WIDGET_SCOPE_NAMES, scope) ?? scopeName(scope) : null;
 }
 const PROVIDER_STATUSES = ["ok", "stale", "error", "unavailable"];
 const str = (v, max = 80) => (typeof v === "string" ? v.slice(0, max) : null);
@@ -1012,9 +1010,9 @@ function limitLabel(w) {
   return scope ? `${scope} ${windowName(w).toLowerCase()}` : `${windowName(w)} limit`;
 }
 
-/** Row heading on the widget (not the details): the length is short (Wk limit, Fable wk, Argon wk, C+G wk) so it isn't cut off in a column */
+/** Row heading on the widget (not the details): the length is short (Wk limit, Fable wk, Argon wk, Claude wk) so it isn't cut off in a column */
 function rowLabel(w) {
-  const scope = widgetScopeName(w.scope);
+  const scope = scopeName(w.scope);
   const name = windowName(w);
   const short = name === "Weekly" ? "Wk" : name === "Monthly" ? "Mo" : name;
   return scope ? `${scope} ${short.toLowerCase()}` : `${short} limit`;
@@ -1610,6 +1608,12 @@ function sanitizeEvents(body) {
 /** Short name of an event's limit (e.g. 5h, Weekly, Fable weekly). null for an event without a limit */
 function eventLimit(e) {
   return e.window_id ? limitName({ id: e.window_id, scope: e.scope, label: e.label }) : null;
+}
+
+/** The limit in a row of the history, where only an icon tells the provider: Gemini's Claude models say whose they are */
+function historyLimit(e) {
+  const limit = eventLimit(e);
+  return limit && e.scope === "Claude and GPT" ? limit.replace(/^Claude /, "Claude (Gemini) ") : limit;
 }
 
 /** Full name of a limit, as notification titles say it (5h limit, Weekly limit, Fable weekly limit) */
@@ -2433,7 +2437,7 @@ function detailHtml(input) {
       history += `${day === null ? "" : "</ul>"}<h4>${esc(label)}</h4><ul class="events">`;
       day = label;
     }
-    const limit = eventLimit(e);
+    const limit = historyLimit(e);
     history += `<li><time>${esc(date ? timeOfDay(date) : "")}</time><i class="ic${e.provider ? ` ic-${e.provider}` : ""}"></i>` +
       `${limit ? `<span class="lim">${esc(limit)}</span>` : ""}<span class="what">${esc(eventPhrase(e))}</span></li>`;
   }
@@ -4974,8 +4978,9 @@ function rowPlan(row, opts) {
   return {
     missing, w,
     label: missing ? row.label ?? "5h limit" : rowLabel(w),
-    // The text size is fitted between this and the long name (Weekly limit, Fable weekly)
-    fitLabel: missing ? row.fitLabel ?? row.label ?? "5h limit" : w.scope ? `${widgetScopeName(w.scope)} ${windowName(w).toLowerCase()}` : limitLabel(w),
+    // The text size is fitted between this and the long name (Weekly limit, Fable weekly). Another maker's model (Claude wk under
+    // Gemini) only by what is drawn: a row shown where there is room to spare doesn't make every column's text smaller
+    fitLabel: !missing && w.detail_only ? rowLabel(w) : missing ? row.fitLabel ?? row.label ?? "5h limit" : w.scope ? `${scopeName(w.scope)} ${windowName(w).toLowerCase()}` : limitLabel(w),
     showPct: true,
     pct: lead ? `${lead} ${value}` : value,
     sub: c.reset || c.marks || c.pace || c.forecastTime,
@@ -6047,7 +6052,7 @@ if (typeof Script !== "undefined" && typeof ListWidget !== "undefined") {
   module.exports = {
     HEADROOM_VERSION, VIEW_VERSION, KEYCHAIN_CONFIG, KEYCHAIN_CURRENT, KEYCHAIN_LEGACY, MAX_WINDOWS, normalizeBaseUrl, buildRequest, validateSetup, sanitizeView,
     atDisplayTime, heldByWeekly, recentSettledAt, shortMark, selectWindows, groupsOf, barSegments, barWidths, windowName, limitLabel, shortName,
-    percentText, compactPercent, parseParameter, lockMissing, LIMIT_NAMES, mostFirst, sortRows, demoResult, DEMO_SCENARIOS, rowPlan, textWidth, fittedSizes, ringOf, ringImage, LOCK_RINGS, lockPicks, drawLockPair, drawLockOthers, othersMissing, LOCK_TITLE_WIDTH, LOCK_TEXT, LOCK_LINE_WIDTH, LOCK_SHORT_WORDS, fitSize, countdownWidth, INLINE_WIDTH, SHORT_ERROR_NAMES, timeShort, whenShort, TIME_SYMBOLS, limitName, refreshAfter, inlineText, segmentShape, BRAND_COLORS, ICONS, ALT_ICONS, KEYCHAIN_ICONS, readIconChoice, currentIcons, pngAspect, iconBox, iconSlot, lockSlack, lockOrder, KEYCHAIN_APPEARANCE, readAppearance, rowLabel, WIDGET_SCOPE_NAMES, widgetScopeName, KEYCHAIN_GUIDES, readGuides, guidesImage, GUIDE_COLORS, themed, pageAppearance, WIDGET_BG, transparentShown,
+    percentText, compactPercent, parseParameter, lockMissing, LIMIT_NAMES, mostFirst, sortRows, demoResult, DEMO_SCENARIOS, rowPlan, textWidth, fittedSizes, ringOf, ringImage, LOCK_RINGS, lockPicks, drawLockPair, drawLockOthers, othersMissing, LOCK_TITLE_WIDTH, LOCK_TEXT, LOCK_LINE_WIDTH, LOCK_SHORT_WORDS, fitSize, countdownWidth, INLINE_WIDTH, SHORT_ERROR_NAMES, timeShort, whenShort, TIME_SYMBOLS, limitName, historyLimit, refreshAfter, inlineText, segmentShape, BRAND_COLORS, ICONS, ALT_ICONS, KEYCHAIN_ICONS, readIconChoice, currentIcons, pngAspect, iconBox, iconSlot, lockSlack, lockOrder, KEYCHAIN_APPEARANCE, readAppearance, rowLabel, KEYCHAIN_GUIDES, readGuides, guidesImage, GUIDE_COLORS, themed, pageAppearance, WIDGET_BG, transparentShown,
     CHART_ROWS_MARGIN, LARGE_LIFT, SMALL_SPREAD_MAX, TREND_MIN_HEIGHT, TREND_GAP, REFRESH_TITLE, REFRESH_SYMBOL, REFRESH_FONT, REFRESH_ROW, REFRESH_GAP, trendChrome, SIZE_CONTENT, paceText, sanitizeHistory, sparkLines, trendWindows, clockText, widgetSize, PADDING, drawnJunction,
     projectionOf, barSegmentsAt, barPieces, freshnessOf, resetShort, rowMark, SCALES, WARN_MARK, BAR_COLORS, PROVIDER_ORDER, NOT_AVAILABLE, trendDrawOrder, lineHeight, subHeight, rowHeightOf, FRESH_COLORS, fitRows, groupHeight, thinPoints, paceOf, visibleRows, sanitizeBoundaries, layoutGroups, rowRank, trendSeries, timerWidth, remainingText, trendY, TREND_HOURS, weekRange, dayStarts, trendX, WEEKDAYS, resetTimes, cycleEnd, scopeName, RESET_MARK, limitLifted, clipSegment, paceGuide, forecastSegment, trendMarks,
     splitNotify, notifyPrefs, reminderPlan, reconcileReminders, reminderId, sanitizeEvents, selectAlerts, alertNotifications, sampleNotifications, eventPhrase, notifyTitle, SYMBOLS, eventsFileName, eventsCursor,

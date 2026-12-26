@@ -2862,7 +2862,6 @@ test("The details page escapes what it shows and lists every limit with its pace
   // Names every object inherits are plain words, never the inherited function's source
   for (const name of ["constructor", "toString", "valueOf", "hasOwnProperty"]) {
     assert.equal(lib.scopeName(name), name);
-    assert.equal(lib.widgetScopeName(name), name);
     assert.equal(lib.rowLabel({ id: "seven_day_x", scope: name }), `${name} wk`);
   }
   assert.equal(lib.scopeName("__proto__"), "Other", "not a plain word (it starts with _)");
@@ -2967,7 +2966,7 @@ test("The details list a provider's overall limits, then its model limits, then 
     main_window_ids: ["seven_day", "five_hour"] } };
   const html: string = lib.detailHtml({ view, events: [], trends: demo.trends, now, provider: "gemini", note: "" });
   const names = [...html.matchAll(/<span class="name">([^<]*)<\/span>/g)].map((m) => m[1]);
-  assert.deepEqual(names, ["5h limit", "Weekly limit", "Argon weekly", "Claude/GPT 5h", "Claude/GPT weekly"]);
+  assert.deepEqual(names, ["5h limit", "Weekly limit", "Argon weekly", "Claude 5h", "Claude weekly"]);
 });
 
 test("Small: one limit per provider, the shortest every provider has; a named provider keeps its rows", () => {
@@ -5359,7 +5358,7 @@ test("the parameter names one to three providers in its order; empty shows Codex
   assert.deepEqual(plain(lib.groupsOf(two, "codex, claude", NOW).map((g: any) => g.provider)), ["codex", "claude"]);
 });
 
-test("the header dot: another maker's model at 100% (Gemini's C+G) never keeps the provider at its limit", () => {
+test("the header dot: another maker's model at 100% (Gemini's Claude) never keeps the provider at its limit", () => {
   const now = new Date("2026-11-20T12:00:00.000Z");
   const at = "2026-11-20T11:55:00.000Z";
   const w = (id: string, used: number, resets: string, extra: any = {}) => ({ id, label: id, kind: id.includes("five") ? "session" : "weekly", scope: null, used_percent: used, resets_at: resets, fetched_at: at, ...extra });
@@ -5372,7 +5371,7 @@ test("the header dot: another maker's model at 100% (Gemini's C+G) never keeps t
     },
   };
   const view = { gemini };
-  // its own 5h limit has reset since: lifted, whatever C+G shows
+  // its own 5h limit has reset since: lifted, whatever the Claude limits show
   assert.notEqual(lib.freshnessOf(view, "gemini", now, ["five_hour", "seven_day", "partner_seven_day"]).level, "limit");
   assert.equal(lib.freshnessOf(view, "gemini", now, ["five_hour", "seven_day"]).level, lib.freshnessOf(view, "gemini", now, ["five_hour", "seven_day", "partner_seven_day"]).level);
   // its own limit still at 100% ahead: at its limit
@@ -5409,18 +5408,26 @@ test("other makers' models a provider offers (Gemini's Claude and GPT): last on 
   }
   const alone = lib.layoutGroups(both, "large", "gemini", NOW, { screen: { width: 390, height: 844 } });
   assert.ok(alone.groups[0].rows.some((r: any) => r.window.id === "partner_seven_day"), "Gemini alone: there is room");
-  // without Argon (its own model limit gone): Claude/GPT wk takes the third row of the large widget's three columns
+  // without Argon (its own model limit gone): Claude wk takes the third row of the large widget's three columns
   const noArgon = { ...both, gemini: { ...both.gemini, window_ids: both.gemini.window_ids.filter((id: string) => id !== "seven_day_argon") } };
   const third = lib.layoutGroups(noArgon, "large", "", NOW, { screen: { width: 390, height: 844 } }).groups.find((g: any) => g.provider === "gemini");
   assert.deepEqual(plain(third.rows.map((r: any) => r.window.id)), ["five_hour", "seven_day", "partner_seven_day"]);
-  // a short name on the widgets (a column has room for about "Argon wk"); the details keep Claude/GPT
-  assert.equal(lib.rowLabel(third.rows[2].window), "C+G wk");
-  assert.equal(lib.rowLabel({ ...third.rows[2].window, id: "partner_five_hour" }), "C+G 5h");
-  assert.equal(lib.limitLabel(third.rows[2].window), "Claude/GPT weekly");
-  const sc = lib.SCALES.large;
-  const room = Math.floor((lib.widgetSize("large", { width: 375, height: 667 }).width - 2 * lib.PADDING.large - 20) / 3) - lib.textWidth("100%", sc.pct, true) - 4;
-  assert.ok(lib.textWidth("C+G wk", sc.label) <= room, `fits beside 100% in a 375pt iPhone column (narrower ones shrink the text, as for Argon wk) (${room})`);
-  assert.ok(lib.textWidth("C+G wk", sc.label) <= lib.textWidth("Argon wk", sc.label));
+  // named Claude, as the models left under it are; the name it is sent under stays
+  assert.equal(lib.rowLabel(third.rows[2].window), "Claude wk");
+  assert.equal(lib.rowLabel({ ...third.rows[2].window, id: "partner_five_hour" }), "Claude 5h");
+  assert.equal(lib.limitLabel(third.rows[2].window), "Claude weekly");
+  // the history tells the provider by an icon only, so it is named there
+  assert.equal(lib.historyLimit({ window_id: "partner_seven_day", scope: "Claude and GPT", label: "partner_seven_day" }), "Claude (Gemini) weekly");
+  assert.equal(lib.historyLimit({ window_id: "seven_day", scope: null, label: "seven_day" }), "Weekly");
+  // it never makes the text of the columns smaller than the provider's own limits do
+  for (const screen of [{ width: 375, height: 667 }, { width: 390, height: 844 }, { width: 440, height: 956 }]) {
+    const sizes = (v: any) => {
+      const l = lib.layoutGroups(v, "large", "", NOW, { screen });
+      return lib.fittedSizes(l.groups, { content: lib.SIZE_CONTENT.large, scale: lib.SCALES.large, now: NOW, width: l.colWidth, rows: l.rows }).label;
+    };
+    const own = { ...noArgon, gemini: { ...noArgon.gemini, window_ids: noArgon.gemini.window_ids.filter((id: string) => !id.startsWith("partner_")) } };
+    assert.equal(sizes(noArgon), sizes(own), `${screen.width}pt`);
+  }
   for (const p of ["", "5h", "gemini, wk"]) assert.ok(!lib.selectWindows(view, p, NOW).some((x: any) => x.window.id.startsWith("partner_")), p);
   assert.ok(!lib.lockPicks(view, "gemini", NOW).some((x: any) => x.window?.id === "partner_five_hour"));
   assert.ok(!lib.reminderPlan(view, NOW).some((r: any) => r.window_id === "partner_five_hour"));
@@ -5439,7 +5446,7 @@ test("medium and large draw three columns of one width; a demo says Demo once at
   const medium = texts((await runWidget({ family: "medium", demo: "three", now: NOW })).widget.node);
   for (const name of ["Codex", "Claude", "Gemini"]) assert.ok(medium.includes(name), medium.join(" | "));
   assert.equal(medium.filter((t) => /\bDemo\b/.test(t)).length, 1, medium.join(" | "));
-  assert.ok(!medium.some((t) => t.includes("Claude/GPT")), "two rows a column: Gemini's own first, no room for Claude and GPT");
+  assert.ok(!medium.some((t) => /^Claude (5h|wk)$/.test(t)), "two rows a column: Gemini's own first, no room for Claude and GPT");
   const large = texts((await runWidget({ family: "large", demo: "three", now: NOW })).widget.node);
   assert.ok(large.includes("Argon wk") && large.includes("Weekly usage"), large.join(" | "));
   assert.equal(large.filter((t) => t === "Gemini").length, 2, "its column and the chart's legend");
@@ -5745,7 +5752,7 @@ test("events, notification titles and account switches take Gemini as the others
 test("the details list the providers the widget shows by default, Gemini's details-only limit among Gemini's, and a tapped one without values says why", () => {
   const html: string = lib.detailHtml({ view: threeView(), events: [], trends: {}, now: NOW });
   for (const name of ["Codex", "Claude", "Gemini"]) assert.ok(html.includes(`>${name}</h2>`), name);
-  assert.ok(html.includes("Claude/GPT"), "the details-only limit is in the details");
+  assert.ok(html.includes("Claude 5h"), "the details-only limit is in the details");
   const two: string = lib.detailHtml({ view: lib.demoResult("normal", NOW).view, events: [], trends: {}, now: NOW });
   assert.ok(!two.includes(">Gemini</h2>"), "not listed without values");
   const tapped: string = lib.detailHtml({ view: lib.demoResult("normal", NOW).view, events: [], trends: {}, now: NOW, provider: "gemini" });

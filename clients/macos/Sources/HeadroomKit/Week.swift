@@ -212,8 +212,14 @@ public func eventPhrase(_ e: Event) -> String {
 public func eventLimit(_ e: Event) -> String? {
     guard let id = e.windowId else { return nil }
     let name = windowNameOf(id, e.label ?? "")
-    if let scope = e.scope, !scope.isEmpty { return "\(detailScopeName(scope)) \(name.lowercased())" }
+    if let scope = e.scope, !scope.isEmpty { return "\(scopeName(scope)) \(name.lowercased())" }
     return name
+}
+
+/** The limit in a row of the history, where only an icon or a dot tells the provider: Gemini's Claude models say whose they are */
+func historyLimit(_ e: Event) -> String? {
+    guard let limit = eventLimit(e), e.scope == "Claude and GPT", limit.hasPrefix("Claude ") else { return eventLimit(e) }
+    return "Claude (Gemini) " + limit.dropFirst("Claude ".count)
 }
 
 // MARK: - Days and times in the local time zone
@@ -308,7 +314,7 @@ public func historyModel(_ events: [Event], provider: String?, _ now: Double, _ 
         let at = parseTime(e.createdAt)
         let day = at.isFinite ? dayLabel(at, now, tz) : ""
         if days.last?.day != day { days.append(HistoryDay(day: day, rows: [])) }
-        days[days.count - 1].rows.append(HistoryRow(time: at.isFinite ? timeOfDay(at, tz) : "", provider: e.provider, limit: eventLimit(e),
+        days[days.count - 1].rows.append(HistoryRow(time: at.isFinite ? timeOfDay(at, tz) : "", provider: e.provider, limit: historyLimit(e),
                                                     what: eventPhrase(e)))
     }
     return days
