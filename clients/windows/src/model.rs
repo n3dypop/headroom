@@ -62,10 +62,9 @@ pub(crate) const ERROR_NAMES: [(&str, &str); 6] = [
 const SCOPE_NAMES: [(&str, &str); 3] = [
     ("Codex extra", "Extra"),
     ("codex_other", "Other"),
-    ("Claude and GPT", "Claude/GPT"),
+    // The other makers' models Gemini offers through Antigravity: Claude's only since GPT-OSS left it
+    ("Claude and GPT", "Claude"),
 ];
-/** Shorter names where a column has room for about "Argon wk" */
-const WIDGET_SCOPE_NAMES: [(&str, &str); 1] = [("Claude and GPT", "C+G")];
 
 fn lookup(table: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {
     table.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
@@ -1169,13 +1168,12 @@ pub(crate) fn window_name_of(id: &str, label: &str) -> String {
     }
 }
 
-fn scope_name(scope: &str) -> &str {
-    lookup(&WIDGET_SCOPE_NAMES, scope)
-        .or_else(|| lookup(&SCOPE_NAMES, scope))
-        .unwrap_or(if plain_word(scope) { scope } else { "Other" })
+/** A scope's name, on the rows and in the details */
+pub(crate) fn scope_name(scope: &str) -> &str {
+    lookup(&SCOPE_NAMES, scope).unwrap_or(if plain_word(scope) { scope } else { "Other" })
 }
 
-/** A row's heading: "5h limit", "Wk limit", "Fable wk", "C+G 5h" */
+/** A row's heading: "5h limit", "Wk limit", "Fable wk", "Claude 5h" */
 fn row_label(w: &Window) -> String {
     let name = window_name(w);
     let short = match name.as_str() {
@@ -1655,16 +1653,11 @@ fn detail_tiles(s: &Shown, now: f64, tz: &TimeZone) -> Vec<Tile> {
     tiles
 }
 
-/** A scope's name in the details (fuller than the widget's columns: Claude/GPT) */
-pub(crate) fn detail_scope_name(scope: &str) -> &str {
-    lookup(&SCOPE_NAMES, scope).unwrap_or(if plain_word(scope) { scope } else { "Other" })
-}
-
-/** A limit's heading in the details: "5h limit", "Weekly limit", "Fable weekly", "Claude/GPT 5h" */
+/** A limit's heading in the details: "5h limit", "Weekly limit", "Fable weekly", "Claude 5h" */
 fn limit_label(w: &Window) -> String {
     let name = window_name(w);
     match w.scope.as_deref().filter(|s| !s.is_empty()) {
-        Some(scope) => format!("{} {}", detail_scope_name(scope), name.to_lowercase()),
+        Some(scope) => format!("{} {}", scope_name(scope), name.to_lowercase()),
         None => format!("{name} limit"),
     }
 }

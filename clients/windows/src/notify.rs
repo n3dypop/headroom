@@ -4,9 +4,9 @@
 //! check these give the same. notifier.rs runs them while the app is open.
 
 use crate::model::{
-    at_display_time, clock_text, detail_scope_name, held_by_weekly, parse_time, projection_of,
-    provider_name, reset_date, window_name_of, Provider, View, Window, PROVIDER_ORDER,
-    SYMBOL_RESET, SYMBOL_RUNOUT,
+    at_display_time, clock_text, held_by_weekly, parse_time, projection_of, provider_name,
+    reset_date, scope_name, window_name_of, Provider, View, Window, PROVIDER_ORDER, SYMBOL_RESET,
+    SYMBOL_RUNOUT,
 };
 use crate::week::{event_limit, event_phrase, Event};
 use jiff::tz::TimeZone;
@@ -42,7 +42,7 @@ fn notify_title(provider: &str, limit: Option<&str>) -> String {
 fn full_limit_name(id: &str, scope: Option<&str>, label: Option<&str>) -> String {
     let name = window_name_of(id, label.unwrap_or(""));
     match scope.filter(|s| !s.is_empty()) {
-        Some(s) => format!("{} {} limit", detail_scope_name(s), name.to_lowercase()),
+        Some(s) => format!("{} {} limit", scope_name(s), name.to_lowercase()),
         None => format!("{name} limit"),
     }
 }

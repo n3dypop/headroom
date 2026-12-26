@@ -3,8 +3,8 @@
 //! history lists (its detailChart, and the history in detailHtml). tests/parity.json holds the widget's own answers.
 
 use crate::model::{
-    brand_color, default_providers, detail_scope_name, js_number, js_round, num, one_of, pace_of,
-    parse_time, projection_raw, provider_name, text, window_name_of, View, Window, ERROR_NAMES,
+    brand_color, default_providers, js_number, js_round, num, one_of, pace_of, parse_time,
+    projection_raw, provider_name, scope_name, text, window_name_of, View, Window, ERROR_NAMES,
     PROVIDER_ORDER,
 };
 use jiff::tz::TimeZone;
@@ -272,7 +272,7 @@ pub fn event_limit(e: &Event) -> Option<String> {
     let id = e.window_id.as_deref()?;
     let name = window_name_of(id, e.label.as_deref().unwrap_or(""));
     Some(match e.scope.as_deref().filter(|s| !s.is_empty()) {
-        Some(scope) => format!("{} {}", detail_scope_name(scope), name.to_lowercase()),
+        Some(scope) => format!("{} {}", scope_name(scope), name.to_lowercase()),
         None => name,
     })
 }

@@ -212,7 +212,7 @@ public func eventPhrase(_ e: Event) -> String {
 public func eventLimit(_ e: Event) -> String? {
     guard let id = e.windowId else { return nil }
     let name = windowNameOf(id, e.label ?? "")
-    if let scope = e.scope, !scope.isEmpty { return "\(detailScopeName(scope)) \(name.lowercased())" }
+    if let scope = e.scope, !scope.isEmpty { return "\(scopeName(scope)) \(name.lowercased())" }
     return name
 }
 

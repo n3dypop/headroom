@@ -41,7 +41,7 @@ public func notifyTitle(_ provider: String, _ limit: String? = nil) -> String {
 /** The full name of a limit, as notification titles say it (5h limit, Weekly limit, Fable weekly limit) */
 func fullLimitName(id: String, scope: String?, label: String?) -> String {
     let name = windowNameOf(id, label ?? "")
-    if let scope, !scope.isEmpty { return "\(detailScopeName(scope)) \(name.lowercased()) limit" }
+    if let scope, !scope.isEmpty { return "\(scopeName(scope)) \(name.lowercased()) limit" }
     return "\(name) limit"
 }
 
