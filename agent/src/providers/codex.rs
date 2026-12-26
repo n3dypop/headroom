@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +25,9 @@ const STATE_FILE: &str = "state-codex.json";
 const MIN_INTERVAL_MS: i64 = 5 * MINUTE_MS;
 const STALE_AFTER_MS: i64 = 20 * MINUTE_MS;
 const LOCK_RETRY_MS: i64 = 30_000;
+/// How long a held state lock is asked for again before the round is skipped. On Unix a child another thread starts shares the
+/// lock until it runs its program, so one just released can still read as held for a moment
+const LOCK_WAIT: Duration = Duration::from_millis(500);
 const BLOCKED_RULE_VERSION: u8 = 1;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -533,10 +537,16 @@ impl CodexProvider {
             .write(true)
             .open(self.home.join("codex-poll.lock"))
             .map_err(|_| FetchError::StateIo)?;
-        match lock.try_lock() {
-            Ok(()) => Ok(Some(lock)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(_)) => Err(FetchError::StateIo),
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(Some(lock)),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(_)) => return Err(FetchError::StateIo),
+            }
         }
     }
 
@@ -1220,7 +1230,6 @@ mod tests {
     use super::*;
     use crate::schema::WindowKind;
     use crate::test_util::TempHome;
-    use std::time::{Duration, Instant};
 
     const NOW: i64 = 1_795_000_000_000;
 
@@ -1820,6 +1829,27 @@ mod tests {
         fs::remove_dir(&tmp).unwrap();
         assert!(provider.forget_cached());
         assert!(load_state(&path).unwrap().last_ok.is_none());
+    }
+
+    #[test]
+    fn a_state_lock_held_only_for_a_moment_is_waited_for() {
+        let (_root, home) = temp_home("lock-moment");
+        let mut provider = test_provider(&home);
+        let lock = fs::File::create(home.join("codex-poll.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            drop(lock);
+        });
+        rx.recv().unwrap();
+        let fetched = provider.collect_with(NOW, true, |_, _, _| {
+            (Identity::default(), Ok(observation()))
+        });
+        holder.join().unwrap();
+        assert_eq!(fetched.status, ProviderStatus::Ok);
+        assert_eq!(provider.retry_at, None, "the round wasn't skipped");
     }
 
     #[test]
