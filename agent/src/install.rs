@@ -1067,6 +1067,7 @@ mod tests {
 
     #[test]
     fn the_queue_discard_holds_the_agent_lock_and_refuses_while_it_is_held() {
+        use std::cell::RefCell;
         let home = std::env::temp_dir().join(format!("headroom-hold-lock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
@@ -1075,11 +1076,25 @@ mod tests {
         agent.try_lock().unwrap();
         assert!(hold_agent_lock(&home).is_err());
         drop(agent);
+        // A process another test starts at this moment shares the lock until it runs its program, so it is asked for again for a while
+        let soon = |ok: &dyn Fn() -> bool| {
+            (0..40).any(|_| {
+                ok() || {
+                    std::thread::sleep(Duration::from_millis(50));
+                    false
+                }
+            })
+        };
+        assert!(soon(&|| agent_lock_state(&home) == Ok(false)));
         // taken: an agent starting now can't take it until it is let go
-        let held = hold_agent_lock(&home).unwrap();
+        let held = RefCell::new(None);
+        assert!(soon(&|| {
+            *held.borrow_mut() = hold_agent_lock(&home).ok();
+            held.borrow().is_some()
+        }));
         assert_eq!(agent_lock_state(&home), Ok(true));
         drop(held);
-        assert_eq!(agent_lock_state(&home), Ok(false));
+        assert!(soon(&|| agent_lock_state(&home) == Ok(false)));
         let _ = std::fs::remove_dir_all(&home);
     }
 
