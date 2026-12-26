@@ -1818,7 +1818,7 @@ mod tests {
             (Identity::default(), Ok(observation()))
         });
         let lock = fs::File::create(home.join("codex-poll.lock")).unwrap();
-        lock.try_lock().unwrap();
+        lock.lock().unwrap();
         assert!(!provider.forget_cached());
         drop(lock);
         set_epoch(&home, 2, true, None);
@@ -1836,7 +1836,7 @@ mod tests {
         let (_root, home) = temp_home("lock-moment");
         let mut provider = test_provider(&home);
         let lock = fs::File::create(home.join("codex-poll.lock")).unwrap();
-        lock.try_lock().unwrap();
+        lock.lock().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
             tx.send(()).unwrap();
@@ -1863,7 +1863,7 @@ mod tests {
 
         fs::create_dir_all(&home).unwrap();
         let lock = fs::File::create(home.join("codex-poll.lock")).unwrap();
-        lock.try_lock().unwrap();
+        lock.lock().unwrap();
         daemon.collect_with(NOW, false, |_, _, _| panic!("lock held"));
         drop(lock);
 
