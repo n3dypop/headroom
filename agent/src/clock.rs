@@ -10,12 +10,16 @@
 
 use std::fs::File;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use crate::store::write_json_atomic;
 
 pub const CLOCK_EPOCH_FILE: &str = "clock-epoch.json";
+/// How long `try_clock_lock` asks again: on Unix a child another thread starts shares a lock until it runs its program, so one just
+/// released can still read as held for a moment
+const TRY_LOCK_WAIT: Duration = Duration::from_millis(500);
 /// Held while the clock state changes, and by `collect --accept-account` while it accepts (a refusal saved meanwhile would leave an
 /// acceptance made on a refused clock)
 pub const CLOCK_LOCK_FILE: &str = "clock.lock";
@@ -108,14 +112,20 @@ pub fn hold_clock_lock(home: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-/// Takes the clock lock if free. Ok(None) while another holds it
+/// Takes the clock lock if it is free, or let go within a moment. Ok(None) while another holds it
 pub fn try_clock_lock(home: &Path) -> Result<Option<File>, String> {
     let file = open_lock(home)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(file)),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(e)) => {
-            Err(format!("Couldn't lock {CLOCK_LOCK_FILE}: {e}"))
+    let deadline = Instant::now() + TRY_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("Couldn't lock {CLOCK_LOCK_FILE}: {e}"));
+            }
         }
     }
 }
