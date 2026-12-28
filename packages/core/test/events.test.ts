@@ -420,3 +420,39 @@ test("an event judged without stamps carries none, even if the state kept one", 
   const [event] = judge([session(96)], first.state).events;
   assert.equal(event!.body.boundary, null);
 });
+
+test("a late reset time earlier than the current cycle keeps the cycle and creates no event; a later one starts a new cycle", () => {
+  const alerted = judge([session(90, 480, 0)], emptyEventState()).state;
+  assert.equal(alerted.cycles["claude.five_hour"]?.cycle, at(480));
+
+  // An old value (reset at 170, before the cycle at 480) arriving late: no rollback, no judgment
+  const late = judge([session(99, 170, 2)], alerted, { now: 3 });
+  assert.deepEqual(late.events, []);
+  assert.equal(late.state.cycles["claude.five_hour"]?.cycle, at(480));
+  assert.equal(late.state.cycles["claude.five_hour"]?.alerted, true);
+
+  // Only the reset time changes (later than the cycle): a new cycle with a confirmed reset of the notified one
+  const later = judge([session(99, 800, 2)], alerted, { now: 3 });
+  const reset = later.events.find((e) => e.body.kind === "reset");
+  assert.equal(reset?.key, `reset:claude:five_hour:${at(480)}`);
+  assert.equal(reset?.body.confirmed, true);
+  assert.equal(later.state.cycles["claude.five_hour"]?.cycle, at(800));
+});
+
+test("sudden consumption: one anomalous event per cycle at trusted confidence; none for a steady rate", () => {
+  const row = (offset: number, percent: number): UsageObservation => ({
+    provider: "claude", window_id: "five_hour", collector: "win", resets_at: at(25),
+    used_percent: percent, observed_at: at(offset),
+  });
+  // Flat at 10% for 50 minutes, then +5% every 5 minutes
+  const sudden = Array.from({ length: 12 }, (_, i) => row(-60 + i * 5, i < 10 ? 10 : 10 + (i - 9) * 5));
+  const first = judge([session(25, 25, 0)], emptyEventState(), { observations: sudden });
+  const anomalous = first.events.filter((e) => e.body.kind === "anomalous");
+  assert.deepEqual(anomalous.map((e) => [e.key, e.visible]), [[`anomalous:claude:five_hour:${at(25)}`, true]]);
+  assert.equal(anomalous[0]?.body.confidence, "medium");
+
+  // The same input with a steady rate (+1% every 5 minutes): no sudden consumption
+  const steady = Array.from({ length: 12 }, (_, i) => row(-60 + i * 5, 13 + i));
+  const calm = judge([session(25, 25, 0)], emptyEventState(), { observations: steady });
+  assert.deepEqual(calm.events.filter((e) => e.body.kind === "anomalous"), []);
+});
